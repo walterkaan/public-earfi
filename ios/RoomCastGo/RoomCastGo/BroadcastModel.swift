@@ -106,8 +106,8 @@ final class BroadcastModel: ObservableObject {
     @Published var wifiPrompt: WifiPrompt = .checking
     @Published var wifiReady = false
     @Published var wifiDown = false
-    /// Set when a free session is stopped at 40 minutes, so the paywall opens.
-    @Published var freeLimitHit = false
+    /// True while a free broadcast is already at its listener cap.
+    @Published var atListenerCap = false
     /// In-app explanation shown before the system permission dialog.
     @Published var permissionExplain: PermissionExplain?
     let store = ProStore()
@@ -188,8 +188,6 @@ final class BroadcastModel: ObservableObject {
     /// Set when NWPathMonitor reports a new Wi-Fi path. One SSID read consumes it.
     private var pathSSIDDirty = false
     private var acceptedWifi: WifiChoice?
-    private var limitTask: Task<Void, Never>?
-    private var stopNote: String?
     private var wifiAlertSent = false
     private var wifiDownTask: Task<Void, Never>?
     private var networkChangeTask: Task<Void, Never>?
@@ -222,7 +220,7 @@ final class BroadcastModel: ObservableObject {
             }
         }
         store.onBecamePro = { [weak self] in
-            self?.cancelFreeLimit()
+            self?.syncListenerCap()
         }
         wifiNames.onAuthorizationChange = { [weak self] in
             self?.syncWifiPrompt()
@@ -232,7 +230,9 @@ final class BroadcastModel: ObservableObject {
 
     func appear() {
         UIDevice.current.isBatteryMonitoringEnabled = true
-        FreeUsage.sealAbandoned(now: Date())
+        // The rolling free-hour ledger is gone. Broadcast length is not limited.
+        UserDefaults.standard.removeObject(forKey: "broadcast.freeSpans")
+        UserDefaults.standard.removeObject(forKey: "broadcast.freeOpen")
         Task { await self.prepareAddress() }
         if phase == .idle {
             activity.endOrphans()
@@ -259,9 +259,6 @@ final class BroadcastModel: ObservableObject {
         if active {
             capture.refreshRoute()
             Task { await self.store.refreshEntitlement() }
-        }
-        if !active, let startedAt, isOnAir, !store.isPro {
-            FreeUsage.checkpoint(start: startedAt, now: Date())
         }
         guard active else { return }
         Task { await self.refreshAfterActive() }
@@ -514,19 +511,9 @@ final class BroadcastModel: ObservableObject {
             failStart("Microphone access is unavailable.")
             return
         }
-        if !store.isPro {
-            let now = Date()
-            if FreeUsage.remaining(now: now, openStart: nil) <= 0 {
-                freeLimitHit = true
-                let mins = FreeUsage.minutesUntilAvailable(now: now)
-                status = "Free time available again in \(mins) min"
-                failed = false
-                return
-            }
-        }
         phase = .starting
         failed = false
-        freeLimitHit = false
+        atListenerCap = false
         dropCount = 0
         status = "Starting…"
         switch AVAudioApplication.shared.recordPermission {
@@ -588,7 +575,8 @@ final class BroadcastModel: ObservableObject {
             iface: interfaceName,
             title: sessionName,
             host: ListenerHostName.current,
-            started: started
+            started: started,
+            listenerLimit: listenerLimit
         ) {
             capture.stop()
             await gate.stop()
@@ -639,10 +627,7 @@ final class BroadcastModel: ObservableObject {
         MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
         activity.start(activityState())
         offerNotificationsIfNeeded()
-        if !store.isPro {
-            FreeUsage.begin(now: started)
-        }
-        armFreeLimit()
+        await gate.setListenerLimit(listenerLimit)
         startPolling()
     }
 
@@ -751,7 +736,6 @@ final class BroadcastModel: ObservableObject {
 
     private func beginStop() {
         guard phase == .live || phase == .reconnecting else { return }
-        cancelFreeLimit()
         let duration = startedAt.map { Date().timeIntervalSince($0) }
         phase = .stopping
         status = "Stopping…"
@@ -762,9 +746,6 @@ final class BroadcastModel: ObservableObject {
     }
 
     private func finishStop(duration: TimeInterval?) async {
-        if let startedAt, FreeUsage.hasOpenSession {
-            FreeUsage.close(start: startedAt, now: Date())
-        }
         startedAt = nil
         poll?.invalidate()
         poll = nil
@@ -774,6 +755,7 @@ final class BroadcastModel: ObservableObject {
         phase = .idle
         resetMeter()
         listeners = 0
+        atListenerCap = false
         cpuPercent = 0
         startedNetworkIP = nil
         startedNetworkSSID = nil
@@ -785,9 +767,7 @@ final class BroadcastModel: ObservableObject {
         failed = false
         muted = false
         cpuSampler.reset()
-        let note = stopNote
-        stopNote = nil
-        status = note ?? "Ready"
+        status = "Ready"
         wifiDownTask?.cancel()
         wifiDownTask = nil
         networkChangeTask?.cancel()
@@ -799,7 +779,7 @@ final class BroadcastModel: ObservableObject {
         clearRemote()
         capture.refreshRoute()
         syncWifiPrompt()
-        if let duration, note == nil {
+        if let duration {
             requestReviewIfEarned(duration: duration)
         }
     }
@@ -831,6 +811,7 @@ final class BroadcastModel: ObservableObject {
     private func pollTick() async {
         guard isOnAir else { return }
         listeners = await gate.listenerCount()
+        atListenerCap = await gate.atListenerCap()
         guard isOnAir else { return }
         sampleStats()
         await updateAddress()
@@ -840,8 +821,6 @@ final class BroadcastModel: ObservableObject {
         }
         updateNowPlaying()
         pushActivity(force: false)
-        noteFreeUse()
-        enforceFreeLimit()
     }
 
     private func prepareAddress() async {
@@ -855,6 +834,7 @@ final class BroadcastModel: ObservableObject {
         await updateAddress()
         guard isOnAir else { return }
         listeners = await gate.listenerCount()
+        atListenerCap = await gate.atListenerCap()
         sampleStats()
         if !ip.isEmpty, ip != boundIP {
             scheduleRebind()
@@ -961,7 +941,8 @@ final class BroadcastModel: ObservableObject {
                 iface: interfaceName,
                 title: sessionName,
                 host: ListenerHostName.current,
-                started: startedAt ?? Date()
+                started: startedAt ?? Date(),
+                listenerLimit: listenerLimit
             ) {
                 await gate.stop()
                 guard generation == rebindGeneration, phase == .reconnecting else { return }
@@ -1258,30 +1239,21 @@ final class BroadcastModel: ObservableObject {
         }
     }
 
-    private func cancelFreeLimit() {
-        limitTask?.cancel()
-        limitTask = nil
+    /// 0 is unlimited. The server refuses the next listener once a free
+    /// broadcast already holds `BroadcastLimits.freeListeners` sessions.
+    private var listenerLimit: Int {
+        store.isPro ? 0 : BroadcastLimits.freeListeners
     }
 
-    private func noteFreeUse() {
-        guard !store.isPro, isOnAir, let startedAt else { return }
-        FreeUsage.checkpoint(start: startedAt, now: Date())
-    }
-
-    private func armFreeLimit() {
-        cancelFreeLimit()
-        enforceFreeLimit()
-    }
-
-    private func enforceFreeLimit() {
-        guard isOnAir, !store.isPro, let startedAt else { return }
-        guard FreeUsage.used(now: Date(), openStart: startedAt) >= BroadcastLimits.freeSeconds - 0.5 else { return }
-        guard !freeLimitHit else { return }
-        FreeUsage.close(start: startedAt, now: Date())
-        freeLimitHit = true
-        let mins = FreeUsage.minutesUntilAvailable(now: Date())
-        stopNote = "Free time available again in \(mins) min. Upgrade to Pro for unlimited time."
-        beginStop()
+    /// Pushes the current cap to a running server. A listener already in
+    /// the room stays when the cap drops.
+    func syncListenerCap() {
+        let limit = listenerLimit
+        guard isOnAir else { return }
+        Task {
+            await gate.setListenerLimit(limit)
+            atListenerCap = await gate.atListenerCap()
+        }
     }
 
     private func sampleStats() {

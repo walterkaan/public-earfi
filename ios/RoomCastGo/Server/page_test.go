@@ -6,7 +6,7 @@ import (
 )
 
 func TestListenerPageMatchesMacContract(t *testing.T) {
-	html := listenerHTML(`Room <Cast> & "live"`, `Walt's <Phone>`, 1_700_000_000)
+	html := listenerHTML(`Room <Cast> & "live"`, `Walt's <Phone>`, 1_700_000_000, false)
 	for _, needle := range []string{
 		"Powered by RoomCast",
 		"https://roomcast.channel",
@@ -15,6 +15,7 @@ func TestListenerPageMatchesMacContract(t *testing.T) {
 		"/whep",
 		"/earfi.json",
 		"Waiting for the host to start",
+		"This broadcast is full.",
 		"Tap to listen",
 		"video.play()",
 		"The listener page could not load.",

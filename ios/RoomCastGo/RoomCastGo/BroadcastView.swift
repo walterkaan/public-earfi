@@ -26,7 +26,7 @@ struct BroadcastView: View {
                     if model.isOnAir || model.wifiReady {
                         startRow
                         if !model.isOnAir, model.phase == .idle, !store.isPro {
-                            freeHourUpgrade
+                            freePlanUpgrade
                         }
                     } else {
                         wifiCard
@@ -88,8 +88,8 @@ struct BroadcastView: View {
         .onChange(of: scenePhase) { _, phase in
             model.noteSceneActive(phase == .active)
         }
-        .onChange(of: model.freeLimitHit) { _, hit in
-            if hit { showPaywall = true }
+        .onChange(of: store.isPro) { _, _ in
+            model.syncListenerCap()
         }
         .sheet(isPresented: $showSetup) {
             SetupSheet(model: model)
@@ -369,8 +369,25 @@ struct BroadcastView: View {
                 }
             }
             .frame(maxWidth: .infinity)
-            if !store.isPro, model.isOnAir, let since = model.startedAt {
-                freeMinutes(since: since)
+            if !store.isPro, model.isOnAir {
+                if model.atListenerCap {
+                    Button {
+                        showPaywall = true
+                    } label: {
+                        Text(BroadcastLimits.broadcastFull)
+                            .font(Font.caption.weight(.semibold))
+                            .multilineTextAlignment(.center)
+                            .foregroundStyle(Color.roomTeal)
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.plain)
+                } else {
+                    Text(BroadcastLimits.freePlan)
+                        .font(Font.caption.weight(.semibold))
+                        .multilineTextAlignment(.center)
+                        .foregroundStyle(Color.roomTeal)
+                        .frame(maxWidth: .infinity)
+                }
             }
             if showStats {
                 Text(model.statsText)
@@ -424,30 +441,17 @@ struct BroadcastView: View {
         .fixedSize(horizontal: false, vertical: true)
     }
 
-    private var freeHourUpgrade: some View {
-        Button(Self.freeHourTitle) {
+    private var freePlanUpgrade: some View {
+        Button {
             showPaywall = true
+        } label: {
+            Text(BroadcastLimits.freePlanSubscribe)
+                .font(.caption.weight(.semibold))
+                .multilineTextAlignment(.center)
+                .foregroundStyle(Color.roomTeal)
+                .frame(maxWidth: .infinity)
         }
-        .font(Font.caption.weight(.semibold))
-        .foregroundStyle(Color.roomTeal)
-    }
-
-    private static var freeHourTitle: String {
-        #if DEBUG
-        "Debug: 90 sec free in any 3 min. Upgrade"
-        #else
-        "40 free minutes each hour. Upgrade"
-        #endif
-    }
-
-    private func freeMinutes(since: Date) -> some View {
-        TimelineView(.periodic(from: since, by: 1)) { context in
-            let remaining = FreeUsage.remaining(now: context.date, openStart: since)
-            let minutes = remaining <= 0 ? 0 : Int((remaining / 60).rounded(.up))
-            Text("Free · \(minutes) min left this hour")
-                .font(Font.caption.weight(.semibold).monospacedDigit())
-                .foregroundStyle(minutes <= 5 ? Color.roomAmber : Color.roomTeal)
-        }
+        .buttonStyle(.plain)
     }
 
     private static func clock(_ secs: Int) -> String {

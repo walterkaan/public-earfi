@@ -4,8 +4,9 @@ iPhone-only proof that a phone can host a **voice-only** RoomCast broadcast.
 One screen: a Wi-Fi confirmation, Start / Stop, a Setup sheet for the
 session name, a mute button, a volume-boost slider, and, while live, a
 QR code, Share, the listener URL, a listener count, and a live
-microphone meter. Free sessions last 40 minutes. Pro
-(`channel.roomcast.go.pro.monthly`) removes that limit. Tap the listener count for CPU, heat, and battery.
+microphone meter. RoomCast Go Free is limited to 3 listeners. Pro
+(`channel.roomcast.go.pro.monthly` or `channel.roomcast.go.pro.yearly`)
+removes that limit. There is no time limit. Tap the listener count for CPU, heat, and battery.
 Voice is Opus mono at 32 kbps. A USB input can switch to Music. No input
 picker: iOS switches the mic on its own.
 While a broadcast is running, a Live Activity on the lock screen and in
@@ -171,8 +172,9 @@ Limits, compared with the Mac app’s venue target of about 30 phones:
   venue Wi-Fi, so the QR address will not be a venue address.
 
 Same-Wi-Fi mode (the iPhone joined to a normal network, listeners on that
-network) is the closer match to the Mac app. The server does not cap the
-session list. One Opus encode is shared. Each listener adds a WebRTC
+network) is the closer match to the Mac app. A free broadcast accepts 3
+listeners at once. Either Pro subscription removes that cap. One Opus
+encode is shared. Each listener adds a WebRTC
 session and its own encryption. Many browser tabs on one computer is a way
 to see that cost. It is not a promise that a hotspot full of phones will
 sound fine. See [FINDINGS.md](FINDINGS.md).
@@ -184,10 +186,11 @@ sound fine. See [FINDINGS.md](FINDINGS.md).
 - **“Roomcast.xcframework is missing”**, or you just pulled a change to
   the listener page or the Go server: run `./scripts/build-server-framework.sh`
   from `ios/RoomCastGo`, then build again. The page and the server are
-  compiled into the framework. Rebuild before testing this branch:
-  `RoomcastStart` now takes the session name, the device name, and the
-  broadcast start time, and the listener page is the new player. An old
-  framework will not link.
+  compiled into the framework. Rebuild before testing this branch.
+  `RoomcastStart` takes the session name, the device name, the broadcast
+  start time, and the listener limit (`3` on the free plan, `0` for Pro).
+  The framework also exports `RoomcastSetListenerLimit` and
+  `RoomcastAtListenerCap`. An old framework will not link.
 - **Widget or App Group signing error**: create `group.channel.roomcast.go`
   and the App ID `channel.roomcast.go.widget` as in the table above, enable
   the group on both `channel.roomcast.go` and `channel.roomcast.go.widget`,
@@ -225,7 +228,8 @@ has not been run on a phone either.
 
 On a Linux machine, without an iPhone: the WHEP server accepts the same
 offer shape as the listener page, two listeners receive the same packets,
-seventeen sessions are accepted, and the vendored Opus encoder round-trips
+a free broadcast refuses a fourth listener, an unlimited broadcast still
+accepts seventeen sessions, and the vendored Opus encoder round-trips
 a sine wave. `xcodebuild` was not run here. Rebuild the server framework
 on a Mac before installing this branch.
 [FINDINGS.md](FINDINGS.md) lists each of those.

@@ -26,9 +26,9 @@ var markPNG []byte
 // rejects that call when there has been no user gesture. The rejection is
 // caught and the same large play button becomes the one tap that starts
 // sound. There is no second unmute control.
-func listenerHTML(title, host string, started int64) string {
+func listenerHTML(title, host string, started int64, full bool) string {
 	safeTitle := html.EscapeString(title)
-	scriptSpec := scriptJSON(title, host, started)
+	scriptSpec := scriptJSON(title, host, started, full)
 	icon := faviconDataURI()
 	hero := markDataURI()
 	if hero == "" {
@@ -120,6 +120,7 @@ const liveText=document.getElementById("live-text");
 let reader=null;
 let retryTimer=null;
 let connected=false;
+let roomFull=false;
 let generation=0;
 let playing=false;
 let userPaused=false;
@@ -127,6 +128,7 @@ let autoplayBlocked=false;
 let startedAt=` + startedLiteral(started) + `;
 const waitingText="` + jsString("Waiting for the host to start…") + `";
 const tapText="` + jsString("Tap to listen") + `";
+const fullText="` + jsString("This broadcast is full.") + `";
 const setMessage=(str)=>{statusEl.textContent=str||"";};
 const parseBoolString=(str,defaultVal)=>{
 str=(str||"").toLowerCase();
@@ -162,6 +164,7 @@ video.addEventListener("play",()=>setPlaying(true));
 video.addEventListener("playing",()=>setPlaying(true));
 video.addEventListener("pause",()=>setPlaying(false));
 const showHint=()=>{
+if(roomFull&&!connected){setMessage(fullText);return;}
 if(!connected){setMessage(waitingText);return;}
 if(autoplayBlocked&&!playing){setMessage(tapText);return;}
 setMessage("");
@@ -179,6 +182,8 @@ try{navigator.mediaSession.playbackState=playing?"playing":"paused";}catch(err){
 }
 }
 if(typeof data.started==="number"&&data.started>0){startedAt=data.started;tick();}
+if(typeof data.full==="boolean"&&!connected){roomFull=!!data.full;}
+showHint();
 };
 const earfiSpec=` + scriptSpec + `;
 applySpec(earfiSpec);
@@ -264,17 +269,19 @@ connected=false;
 if(reader!==null){try{reader.close();}catch(err){}reader=null;}
 reader=new MediaMTXWebRTCReader({
 url:new URL("/whep",window.location.href).toString(),
-onError:()=>{
+onError:(err)=>{
 if(ticket!==generation)return;
 connected=false;
+roomFull=String(err||"").indexOf("503")!==-1;
 setPlaying(false);
 showHint();
 if(retryTimer!==null)clearTimeout(retryTimer);
-retryTimer=setTimeout(connect,1500);
+retryTimer=setTimeout(connect,roomFull?5000:1500);
 },
 onTrack:(evt)=>{
 if(ticket!==generation)return;
 connected=true;
+roomFull=false;
 if(retryTimer!==null){clearTimeout(retryTimer);retryTimer=null;}
 video.srcObject=evt.streams[0];
 try{armReceiver(evt.receiver||(evt.transceiver&&evt.transceiver.receiver));}catch(e){}
@@ -314,7 +321,7 @@ if(typeof MediaMTXWebRTCReader!=="function"){
 setMessage("` + jsString("The listener page could not load.") + `");
 return;
 }
-setMessage(waitingText);
+showHint();
 connect();
 });
 window.addEventListener("beforeunload",()=>{if(reader!==null)reader.close();});
@@ -358,14 +365,15 @@ func faviconDataURI() string {
 	return "data:image/png;base64," + base64.StdEncoding.EncodeToString(faviconPNG)
 }
 
-func scriptJSON(title, host string, started int64) string {
+func scriptJSON(title, host string, started int64, full bool) string {
 	payload, err := json.Marshal(map[string]any{
 		"title":   title,
 		"host":    host,
 		"started": started,
+		"full":    full,
 	})
 	if err != nil {
-		return `{"title":"RoomCast Broadcast","host":"this iPhone","started":0}`
+		return `{"title":"RoomCast Broadcast","host":"this iPhone","started":0,"full":false}`
 	}
 	return strings.NewReplacer(
 		"<", `\u003c`,

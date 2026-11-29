@@ -31,7 +31,7 @@ back. `reader.js` is the MediaMTX v1.21.2 file, byte for byte.
 | Licence | App code is MIT. Pion is MIT. `reader.js` is MediaMTX MIT. Opus is BSD and stays royalty-free. All four are acceptable in an App Store binary. Notices are in `THIRD_PARTY_NOTICES.md`. |
 | Size | Not measured. gomobile bind needs macOS and Xcode, which this environment does not have. A device build of pion/webrtc is commonly tens of megabytes. The Opus objects are small next to that. Embedding MediaMTX would not be smaller. |
 | Battery | The 32 kbps voice encode is cheap: 50 frames of a sine encoded immediately in the Linux round-trip. The Wi-Fi or hotspot radio dominates, and background audio keeps that radio up while the screen is locked. Personal Hotspot access-point mode is the hot case. Not measured on a device. |
-| Heat | One to five listeners should be comfortable. There is no session cap. Each extra listener adds a PeerConnection, not another Opus encode. Many browser tabs on one computer, with the on-screen stats line, is the way to see CPU and thermal state. Not run on a device yet. |
+| Heat | One to five listeners should be comfortable. A free broadcast caps at 3 listeners. Pro is unlimited. Each extra listener adds a PeerConnection, not another Opus encode. Many browser tabs on one computer, with the on-screen stats line, is the way to see CPU and thermal state. Not run on a device yet. |
 | App Store | A local HTTP server plus a real microphone, with the `audio` background mode, is a normal audio app. Do not switch that mode to `voip`. mDNS is off, so there is no multicast entitlement and no Bonjour approval. The LAN address is shown as a QR code instead. `ITSAppUsesNonExemptEncryption` is false because the only cryptography is standard DTLS and SRTP. A privacy report is still required before any upload. The bundled privacy manifest declares no tracking and a File Timestamp reason (`C617.1`) because the Go runtime calls `stat`. That reason should be re-checked against the built binary before submission. |
 
 ## Latency
@@ -59,8 +59,11 @@ AirPods in call mode. It is one phone’s observation, not a lab recording.
 
 ## What each listener costs
 
-There is no listener cap. The old proof limit of 16 is gone, so a many-tab
-test is not cut off by the server.
+A free broadcast accepts 3 listeners at once. The server refuses the next
+one. Either Pro subscription (`channel.roomcast.go.pro.monthly` or
+`channel.roomcast.go.pro.yearly`) sets the cap to unlimited. Listeners
+already connected stay if Pro lapses. The old proof limit of 16 is gone.
+A many-tab fan-out test needs Pro, or a server started with limit 0.
 
 The microphone is encoded once, in the app, to one 32 kbps Opus packet.
 `PublishOpus` hands that packet to a single `TrackLocalStaticSample`.
@@ -159,7 +162,9 @@ Linux, no iPhone, no Xcode, no Safari:
 
 - `go test` in `Server/`: host selection (hotspot before Wi-Fi, cellular
   ignored, public addresses ignored), the listener page contract, two
-  listeners receiving the same payloads, trickle ICE, and start/stop.
+  listeners receiving the same payloads, trickle ICE, start/stop, a free
+  broadcast refusing a fourth listener, and an unlimited cap still
+  accepting one.
 - `scripts/test-opus.sh`: the vendored encoder round-trips a 220 Hz sine
   (best correlation above 0.95 after the codec delay) and creates the
   music encoders (stereo 128 kbps and mono 96 kbps).

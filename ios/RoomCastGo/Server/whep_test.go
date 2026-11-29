@@ -141,11 +141,11 @@ func TestDeleteDropsTheListener(t *testing.T) {
 }
 
 func TestSingletonStartStop(t *testing.T) {
-	if err := Start(0, 0, "127.0.0.1", "lo", "RoomCast Broadcast", "Walt's iPhone", 1_700_000_000); err != nil {
+	if err := Start(0, 0, "127.0.0.1", "lo", "RoomCast Broadcast", "Walt's iPhone", 1_700_000_000, 0); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(Stop)
-	if err := Start(0, 0, "127.0.0.1", "lo", "RoomCast Broadcast", "Walt's iPhone", 1_700_000_000); err == nil {
+	if err := Start(0, 0, "127.0.0.1", "lo", "RoomCast Broadcast", "Walt's iPhone", 1_700_000_000, 0); err == nil {
 		t.Fatal("second Start succeeded")
 	}
 	if ListenerCount() != 0 {
@@ -159,6 +159,96 @@ func TestSingletonStartStop(t *testing.T) {
 	Stop()
 }
 
+func TestFreePlanRejectsTheFourthListener(t *testing.T) {
+	s := testServerLimited(t, freeListenerCap)
+	base := s.url()
+	clients := make([]listenerClient, 0, freeListenerCap)
+	for range freeListenerCap {
+		clients = append(clients, dialListener(t, base, nil))
+	}
+	if !s.atListenerCap() {
+		t.Fatal("three listeners should fill a free broadcast")
+	}
+	page := getOK(t, http.DefaultClient, base)
+	if !strings.Contains(page, "This broadcast is full.") || !strings.Contains(page, `"full":true`) {
+		t.Fatal("listener page did not say the broadcast is full")
+	}
+	spec := getOK(t, http.DefaultClient, base+"earfi.json")
+	if !strings.Contains(spec, `"full":true`) {
+		t.Fatalf("earfi.json: %s", spec)
+	}
+
+	code, body := postOffer(t, base)
+	if code != http.StatusServiceUnavailable || !strings.Contains(body, "This broadcast is full.") {
+		t.Fatalf("fourth listener: %d %s", code, body)
+	}
+	s.mu.Lock()
+	held := len(s.sessions)
+	s.mu.Unlock()
+	if held != freeListenerCap {
+		t.Fatalf("rejected offer took a slot: %d sessions", held)
+	}
+
+	req, err := http.NewRequest(http.MethodDelete, clients[0].session, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	if s.atListenerCap() {
+		t.Fatal("a free slot should accept another listener")
+	}
+	dialListener(t, base, nil)
+	if !s.atListenerCap() {
+		t.Fatal("filling the freed slot should fill the broadcast again")
+	}
+
+	s.setListenerLimit(0)
+	if s.atListenerCap() {
+		t.Fatal("Pro should not report a full broadcast")
+	}
+	dialListener(t, base, nil)
+	if s.atListenerCap() {
+		t.Fatal("an unlimited broadcast accepted another listener and still reported full")
+	}
+
+	s.setListenerLimit(freeListenerCap)
+	code, body = postOffer(t, base)
+	if code != http.StatusServiceUnavailable || !strings.Contains(body, "This broadcast is full.") {
+		t.Fatalf("cap restored: %d %s", code, body)
+	}
+	s.mu.Lock()
+	still := len(s.sessions)
+	s.mu.Unlock()
+	if still != freeListenerCap+1 {
+		t.Fatalf("lowering the cap dropped listeners: %d sessions", still)
+	}
+}
+
+func TestExportedListenerCap(t *testing.T) {
+	if err := Start(0, 0, "127.0.0.1", "lo", "RoomCast Broadcast", "Walt's iPhone", 1_700_000_000, freeListenerCap); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(Stop)
+	if AtListenerCap() {
+		t.Fatal("an empty free broadcast is not full")
+	}
+	SetListenerLimit(0)
+	if AtListenerCap() {
+		t.Fatal("unlimited is not full")
+	}
+	SetListenerLimit(freeListenerCap)
+	if AtListenerCap() {
+		t.Fatal("an empty broadcast stayed full after the cap was restored")
+	}
+	if freeListenerCap != 3 {
+		t.Fatalf("free cap = %d, want 3", freeListenerCap)
+	}
+}
+
 type listenerClient struct {
 	pc      *webrtc.PeerConnection
 	session string
@@ -166,12 +256,45 @@ type listenerClient struct {
 
 func testServer(t *testing.T) *server {
 	t.Helper()
-	s, err := newServer(0, 0, "127.0.0.1", "lo", "RoomCast Broadcast", "Walt's iPhone", 1_700_000_000)
+	return testServerLimited(t, 0)
+}
+
+func testServerLimited(t *testing.T, limit int) *server {
+	t.Helper()
+	s, err := newServer(0, 0, "127.0.0.1", "lo", "RoomCast Broadcast", "Walt's iPhone", 1_700_000_000, limit)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(s.stop)
 	return s
+}
+
+func postOffer(t *testing.T, base string) (int, string) {
+	t.Helper()
+	pc, err := webrtc.NewPeerConnection(webrtc.Configuration{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = pc.Close() })
+	if _, err := pc.AddTransceiverFromKind(webrtc.RTPCodecTypeAudio, webrtc.RTPTransceiverInit{
+		Direction: webrtc.RTPTransceiverDirectionRecvonly,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	offer, err := pc.CreateOffer(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := pc.SetLocalDescription(offer); err != nil {
+		t.Fatal(err)
+	}
+	res, err := http.Post(base+"whep", "application/sdp", strings.NewReader(offer.SDP))
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(res.Body)
+	res.Body.Close()
+	return res.StatusCode, string(body)
 }
 
 func dialListener(t *testing.T, base string, onTrack func(*webrtc.TrackRemote, *webrtc.RTPReceiver)) listenerClient {
