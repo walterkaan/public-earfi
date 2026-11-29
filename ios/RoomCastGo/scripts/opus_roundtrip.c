@@ -57,6 +57,7 @@ int main(void) {
     float pcm[kFrame * kFrames];
     float decoded[kFrame * kFrames];
     unsigned char packet[512];
+    int total = 0;
     for (int frame = 0; frame < kFrames; frame++) {
         float *in = pcm + frame * kFrame;
         float *out = decoded + frame * kFrame;
@@ -69,15 +70,24 @@ int main(void) {
             fprintf(stderr, "encode failed: %d\n", bytes);
             return 1;
         }
-        if (bytes > 120) {
+        /* 32 kbps is 80 bytes per 20 ms frame. Inband FEC and VBR let one
+           frame go higher (measured 123). An encoder that ignores the
+           bitrate produces packets around 275 bytes on this sine. */
+        if (bytes > 160) {
             fprintf(stderr, "packet too large for 32 kbps: %d\n", bytes);
             return 1;
         }
+        total += bytes;
         int samples = opus_decode_float(decoder, packet, bytes, out, kFrame, 0);
         if (samples != kFrame) {
             fprintf(stderr, "decode failed: %d\n", samples);
             return 1;
         }
+    }
+    /* Average stays near the target. 120 bytes/frame would be 48 kbps. */
+    if (total > kFrames * 120) {
+        fprintf(stderr, "average packet too large for 32 kbps: %d bytes over %d frames\n", total, kFrames);
+        return 1;
     }
     float corr = best_correlation(pcm, decoded, kFrame * kFrames);
     printf("best correlation: %g\n", corr);
