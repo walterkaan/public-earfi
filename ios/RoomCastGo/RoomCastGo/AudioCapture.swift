@@ -56,6 +56,9 @@ final class AudioCapture {
     private var routeMonitor: NSObjectProtocol?
     private var lastLevelAt = Date.distantPast
     private var running = false
+    /// Idle level meter. Never set together with `running`.
+    private var previewing = false
+    private var previewTap = false
     private var observers: [NSObjectProtocol] = []
     private let mixLock = NSLock()
     private var gain: Float = 1
@@ -122,6 +125,22 @@ final class AudioCapture {
             ) { [weak self] note in
                 self?.ingestRouteChange(note)
             }
+        }
+    }
+
+    /// Level meter for the current input. Requires microphone permission already
+    /// granted: starting the input node is what would otherwise show the system prompt.
+    /// No-op while a broadcast is running.
+    func startPreview() {
+        audioQueue.async { [weak self] in
+            self?.startPreviewOnQueue()
+        }
+    }
+
+    /// Stops the idle meter and releases the session so the orange mic dot goes away.
+    func stopPreview() {
+        audioQueue.async { [weak self] in
+            self?.stopPreviewOnQueue(deactivate: true)
         }
     }
 
@@ -207,6 +226,9 @@ final class AudioCapture {
 
     private func startOnQueue() throws {
         if running { return }
+        if isPreviewing() {
+            stopPreviewOnQueue(deactivate: false)
+        }
         do {
             // Voice keeps `.default` plus voice processing on the built-in mic.
             // Music uses `.measurement` so USB audio is not gained or denoised.
@@ -216,7 +238,9 @@ final class AudioCapture {
             try installTap()
             try startEngine()
             reapplyBoost()
+            mixLock.lock()
             running = true
+            mixLock.unlock()
             paceLock.lock()
             paceStopped = false
             paceLock.unlock()
@@ -264,7 +288,9 @@ final class AudioCapture {
         pendingRebuild?.cancel()
         pendingRebuild = nil
         rebuildAgain = false
+        mixLock.lock()
         running = false
+        mixLock.unlock()
         paceLock.lock()
         outbound.removeAll()
         sendScheduled = false
@@ -739,10 +765,9 @@ final class AudioCapture {
         return sign * (0.89 + extra)
     }
 
-    /// Send each 20 ms packet as soon as it is encoded. A timer that emits one
-    /// packet per tick runs slow and the drop-oldest cap then throws audio away.
-    /// The serial queue keeps order. Packets are dropped only if more than a
-    /// second is already waiting.
+    /// Hand each 20 ms packet to the server immediately. The server, not this
+    /// queue, releases them on a 20 ms grid. A timer here ran slow and then
+    /// threw audio away. The serial queue only keeps order.
     private func handoff(_ packet: Data) {
         paceLock.lock()
         outbound.append(packet)
@@ -901,6 +926,15 @@ final class AudioCapture {
             }
             self.reportInput()
             self.logRouteFormat("change \(reason.rawValue)")
+            if self.isPreviewing() && !self.running {
+                switch reason {
+                case .newDeviceAvailable, .oldDeviceUnavailable, .override:
+                    self.rebuildPreviewOnQueue()
+                default:
+                    break
+                }
+                return
+            }
             guard self.running else { return }
             switch reason {
             case .newDeviceAvailable, .oldDeviceUnavailable, .override:
@@ -961,7 +995,9 @@ final class AudioCapture {
                 return
             }
             failedRebuilds = 0
+            mixLock.lock()
             running = false
+            mixLock.unlock()
             let message = error.localizedDescription
             DispatchQueue.main.async { [weak self] in
                 self?.onCaptureFailure?(message)
@@ -1011,6 +1047,161 @@ final class AudioCapture {
         mixLock.unlock()
         hardwareLeveler = false
         setMix(gain: gain, muted: muted)
+    }
+
+    private func isPreviewing() -> Bool {
+        mixLock.lock()
+        defer { mixLock.unlock() }
+        return previewing
+    }
+
+    private func startPreviewOnQueue() {
+        if running || isPreviewing() { return }
+        guard AVAudioApplication.shared.recordPermission == .granted else { return }
+        do {
+            try configureSession()
+            try installPreviewTap()
+            try engine.start()
+            mixLock.lock()
+            previewing = true
+            mixLock.unlock()
+            reportInput()
+        } catch {
+            stopPreviewOnQueue(deactivate: true)
+            #if DEBUG
+            log.error("preview did not start: \(error.localizedDescription, privacy: .public)")
+            #endif
+        }
+    }
+
+    private func stopPreviewOnQueue(deactivate: Bool) {
+        mixLock.lock()
+        previewing = false
+        mixLock.unlock()
+        if previewTap {
+            engine.inputNode.removeTap(onBus: 0)
+            previewTap = false
+        }
+        if !running {
+            engine.stop()
+            engine.reset()
+        }
+        converter = nil
+        targetFormat = nil
+        if deactivate && !running {
+            try? AVAudioSession.sharedInstance().setActive(false, options: [.notifyOthersOnDeactivation])
+            prepareRouteForReading()
+        }
+    }
+
+    private func rebuildPreviewOnQueue() {
+        guard isPreviewing(), !running else { return }
+        stopPreviewOnQueue(deactivate: false)
+        startPreviewOnQueue()
+    }
+
+    /// RMS of whatever format the hardware tap delivered, without encoding.
+    private func installPreviewTap() throws {
+        let input = engine.inputNode
+        try? input.setVoiceProcessingEnabled(false)
+        voiceProcessing = false
+        engine.prepare()
+        let hardware = input.inputFormat(forBus: 0)
+        guard hardware.sampleRate > 0, hardware.channelCount > 0 else {
+            throw CaptureError(message: "The microphone has no audio format yet.")
+        }
+        if previewTap {
+            input.removeTap(onBus: 0)
+            previewTap = false
+        }
+        let bufferSize = sliceFrames(format: hardware, session: AVAudioSession.sharedInstance(), unit: input.audioUnit)
+        input.installTap(onBus: 0, bufferSize: bufferSize, format: hardware) { [weak self] buffer, _ in
+            self?.notePreviewLevel(buffer)
+        }
+        previewTap = true
+        engine.prepare()
+    }
+
+    private func notePreviewLevel(_ buffer: AVAudioPCMBuffer) {
+        let frames = Int(buffer.frameLength)
+        guard frames > 0 else { return }
+        var energy: Float = 0
+        var counted = 0
+        var hot = 0
+        let channelCount = max(1, Int(buffer.format.channelCount))
+        func take(_ sample: Float) {
+            if abs(sample) >= 0.99 { hot += 1 }
+            energy += sample * sample
+            counted += 1
+        }
+        if let data = buffer.floatChannelData {
+            for channel in 0..<channelCount {
+                let samples = data[channel]
+                for index in 0..<frames { take(samples[index]) }
+            }
+        } else if let data = buffer.int16ChannelData {
+            for channel in 0..<channelCount {
+                let samples = data[channel]
+                for index in 0..<frames { take(Float(samples[index]) / 32768) }
+            }
+        } else if let data = buffer.int32ChannelData {
+            let scale = Float(1.0 / 2147483648.0)
+            for channel in 0..<channelCount {
+                let samples = data[channel]
+                for index in 0..<frames { take(Float(samples[index]) * scale) }
+            }
+        } else {
+            let list = UnsafeMutableAudioBufferListPointer(buffer.mutableAudioBufferList)
+            switch buffer.format.commonFormat {
+            case .pcmFormatFloat32:
+                for entry in list {
+                    guard let raw = entry.mData else { continue }
+                    let samples = raw.assumingMemoryBound(to: Float.self)
+                    let count = Int(entry.mDataByteSize) / MemoryLayout<Float>.size
+                    for index in 0..<count { take(samples[index]) }
+                }
+            case .pcmFormatInt16:
+                for entry in list {
+                    guard let raw = entry.mData else { continue }
+                    let samples = raw.assumingMemoryBound(to: Int16.self)
+                    let count = Int(entry.mDataByteSize) / MemoryLayout<Int16>.size
+                    for index in 0..<count { take(Float(samples[index]) / 32768) }
+                }
+            case .pcmFormatInt32:
+                let scale = Float(1.0 / 2147483648.0)
+                for entry in list {
+                    guard let raw = entry.mData else { continue }
+                    let samples = raw.assumingMemoryBound(to: Int32.self)
+                    let count = Int(entry.mDataByteSize) / MemoryLayout<Int32>.size
+                    for index in 0..<count { take(Float(samples[index]) * scale) }
+                }
+            default:
+                return
+            }
+        }
+        guard counted > 0 else { return }
+        mixLock.lock()
+        let active = previewing && !running
+        mixLock.unlock()
+        guard active else { return }
+        let rms = sqrt(energy / Float(counted))
+        let db = 20 * log10(max(rms, 1e-8))
+        let level = min(1, max(0, (db + 60) / 60))
+        let now = Date()
+        guard now.timeIntervalSince(lastLevelAt) >= 0.04 else { return }
+        lastLevelAt = now
+        let clipping = hot > 0
+        let clipChanged = clipping != clipShown
+        if clipChanged { clipShown = clipping }
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.mixLock.lock()
+            let still = self.previewing && !self.running
+            self.mixLock.unlock()
+            guard still else { return }
+            self.onLevel?(level)
+            if clipChanged { self.onClip?(clipping) }
+        }
     }
 
     private func ensureCategory() {

@@ -20,55 +20,13 @@ struct BroadcastView: View {
                 .padding(.top, 8)
                 .padding(.bottom, 6)
                 .padding(.horizontal, 20)
-            ScrollView {
-                VStack(spacing: 10) {
-                    mixRow
-                    if model.isOnAir || model.wifiReady {
-                        startRow
-                        if !model.isOnAir, model.phase == .idle, !store.isPro {
-                            freePlanUpgrade
-                        }
-                    } else {
-                        wifiCard
-                    }
-                    if let detail = detailText {
-                        Text(detail)
-                            .font(.footnote.weight(.medium))
-                            .multilineTextAlignment(.center)
-                            .foregroundStyle(model.failed ? Color.roomPink : Color.white.opacity(0.72))
-                            .frame(maxWidth: .infinity)
-                            .lineLimit(6)
-                    }
-                    if model.isOnAir {
-                        if !model.networkNote.isEmpty {
-                            Text(model.networkNote)
-                                .font(.footnote.weight(.medium))
-                                .multilineTextAlignment(.center)
-                                .foregroundStyle(Color.white.opacity(0.72))
-                                .frame(maxWidth: .infinity)
-                        }
-                        qrCard(prominent: false)
-                        joinLink
-                        if !store.isPro {
-                            upgradeButton
-                        }
-                        listenerBlock
-                        meter
-                    }
-                    Text("Plug in for long events.")
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(.white.opacity(0.7))
-                        .padding(.top, 8)
-                    if let reviewURL = AppStoreListing.writeReviewURL {
-                        Link("Rate RoomCast", destination: reviewURL)
-                            .font(.caption2.weight(.semibold))
-                            .foregroundStyle(Color.roomTeal)
-                    }
+            GeometryReader { geo in
+                ScrollView {
+                    screenColumn
+                        .frame(minHeight: geo.size.height, alignment: model.isOnAir ? .top : .center)
                 }
-                .padding(.horizontal, 20)
-                .padding(.bottom, 12)
+                .scrollBounceBehavior(.basedOnSize)
             }
-            .scrollBounceBehavior(.basedOnSize)
         }
         .background {
             MusicReactiveBackground(level: model.level, live: model.isOnAir)
@@ -100,6 +58,123 @@ struct BroadcastView: View {
         .sheet(item: $model.permissionExplain) { ask in
             PermissionExplainSheet(ask: ask, model: model)
         }
+    }
+
+    private var screenColumn: some View {
+        VStack(spacing: 10) {
+            if !model.isOnAir {
+                idleCenter
+                    .padding(.bottom, 6)
+            }
+            mixRow
+            if model.isOnAir || model.wifiReady {
+                startRow
+                if !model.isOnAir, model.phase == .idle, !store.isPro {
+                    freePlanUpgrade
+                }
+            } else {
+                wifiCard
+            }
+            if let detail = detailText {
+                Text(detail)
+                    .font(.footnote.weight(.medium))
+                    .multilineTextAlignment(.center)
+                    .foregroundStyle(model.failed ? Color.roomPink : Color.white.opacity(0.72))
+                    .frame(maxWidth: .infinity)
+                    .lineLimit(6)
+            }
+            if model.isOnAir {
+                if !model.networkNote.isEmpty {
+                    Text(model.networkNote)
+                        .font(.footnote.weight(.medium))
+                        .multilineTextAlignment(.center)
+                        .foregroundStyle(Color.white.opacity(0.72))
+                        .frame(maxWidth: .infinity)
+                }
+                qrCard(prominent: false)
+                joinLink
+                if !store.isPro {
+                    upgradeButton
+                }
+                listenerBlock
+                meter
+            }
+            Text("Plug in for long events.")
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(.white.opacity(0.7))
+                .padding(.top, 8)
+            if let reviewURL = AppStoreListing.writeReviewURL {
+                Link("Rate RoomCast", destination: reviewURL)
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(Color.roomTeal)
+            }
+        }
+        .padding(.horizontal, 20)
+        .padding(.bottom, 12)
+    }
+
+    private var idleCenter: some View {
+        VStack(spacing: 16) {
+            Image("Logo")
+                .resizable()
+                .scaledToFit()
+                .frame(width: 96, height: 96)
+                .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+                .shadow(color: .black.opacity(0.35), radius: 12, y: 6)
+                .accessibilityLabel("RoomCast Go")
+            detectedLevel
+        }
+        .frame(maxWidth: .infinity)
+    }
+
+    private var detectedLevel: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Detected audio level")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.white.opacity(0.8))
+                .frame(maxWidth: .infinity, alignment: .leading)
+            if model.micAccess == .granted {
+                levelBar(label: "Detected audio level", showsMute: false)
+            } else {
+                Text(model.micAccess == .denied
+                     ? "Microphone access is off. Allow it to see the level."
+                     : "The level appears after you allow the microphone.")
+                    .font(.caption2)
+                    .foregroundStyle(.white.opacity(0.62))
+                    .fixedSize(horizontal: false, vertical: true)
+                Button("Allow microphone") {
+                    model.explainMicrophoneForMeter()
+                }
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(Color.roomTeal)
+                .buttonStyle(.plain)
+            }
+        }
+    }
+
+    private func levelBar(label: String, showsMute: Bool) -> some View {
+        let fill: Color
+        if showsMute && model.muted {
+            fill = .roomPink
+        } else if model.clipping {
+            fill = .red
+        } else {
+            fill = .roomTeal
+        }
+        return GeometryReader { geo in
+            let fraction = CGFloat(min(1, max(0, model.level)))
+            ZStack(alignment: .leading) {
+                Capsule().fill(Color.white.opacity(0.18))
+                Capsule()
+                    .fill(fill)
+                    .frame(width: max(0, geo.size.width * fraction))
+            }
+            .frame(width: geo.size.width, height: geo.size.height, alignment: .leading)
+        }
+        .frame(maxWidth: .infinity)
+        .frame(height: 10)
+        .accessibilityLabel(label)
+        .accessibilityValue("\(Int(min(1, max(0, model.level)) * 100)) percent")
     }
 
     private var detailText: String? {
@@ -416,20 +491,7 @@ struct BroadcastView: View {
                     .lineLimit(1)
             }
             HStack(spacing: 8) {
-                GeometryReader { geo in
-                    let fraction = CGFloat(min(1, max(0, model.level)))
-                    ZStack(alignment: .leading) {
-                        Capsule().fill(Color.white.opacity(0.18))
-                        Capsule()
-                            .fill(model.muted ? Color.roomPink : (model.clipping ? Color.red : Color.roomTeal))
-                            .frame(width: geo.size.width * fraction)
-                    }
-                    .frame(width: geo.size.width, height: geo.size.height, alignment: .leading)
-                }
-                .frame(maxWidth: .infinity)
-                .frame(height: 10)
-                .accessibilityLabel("Level")
-                .accessibilityValue("\(Int(min(1, max(0, model.level)) * 100)) percent")
+                levelBar(label: "Level", showsMute: true)
                 if model.inputSilent && !model.muted {
                     Text("No sound")
                         .font(.caption2.weight(.semibold))

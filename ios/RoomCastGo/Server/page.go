@@ -53,35 +53,43 @@ func listenerHTML(title, host string, started int64, full bool) string {
 ` + iconLink + `
 <style>
 html,body{margin:0;padding:0;min-height:100%;background:#100c28;color:#fff}
-body{min-height:100vh;min-height:100dvh;display:flex;align-items:safe center;justify-content:center;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;background:radial-gradient(120% 70% at 50% 8%, #2c245f 0%, #16143a 42%, #100c28 100%)}
+body{min-height:100vh;min-height:100dvh;min-height:100svh;display:flex;align-items:safe center;justify-content:center;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;background:radial-gradient(120% 70% at 50% 8%, #2c245f 0%, #16143a 42%, #100c28 100%)}
 #video{position:absolute;width:1px;height:1px;opacity:0;pointer-events:none}
-.frame{width:min(480px,100%);max-height:760px;display:flex;flex-direction:column;justify-content:center;box-sizing:border-box}
-main{display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:28px 24px 8px;width:100%;margin:0 auto;box-sizing:border-box}
-#mark{width:84px;height:84px;border-radius:20px;display:block;margin:0 auto 18px;box-shadow:0 10px 28px rgba(0,0,0,.35)}
-.pill{display:inline-flex;align-items:center;gap:8px;margin:0 auto 16px;padding:6px 14px;border-radius:999px;background:rgba(8,6,24,.45);color:#2ec5b5;font-size:15px;font-weight:700;letter-spacing:.04em}
+.frame{width:min(480px,100%);height:100svh;max-height:100svh;display:flex;flex-direction:column;justify-content:center;box-sizing:border-box;overflow:hidden}
+main{display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:clamp(8px,2.4svh,28px) 24px clamp(4px,1svh,8px);width:100%;margin:0 auto;box-sizing:border-box;min-height:0}
+#mark{width:clamp(48px,11svh,84px);height:clamp(48px,11svh,84px);border-radius:20px;display:block;margin:0 auto clamp(6px,1.6svh,18px);box-shadow:0 10px 28px rgba(0,0,0,.35)}
+.pill{display:inline-flex;align-items:center;gap:8px;margin:0 auto clamp(6px,1.6svh,16px);padding:clamp(4px,0.8svh,6px) 14px;border-radius:999px;background:rgba(8,6,24,.45);color:#2ec5b5;font-size:clamp(13px,1.8svh,15px);font-weight:700;letter-spacing:.04em}
 .dot{width:8px;height:8px;border-radius:50%;background:#2ec5b5;box-shadow:0 0 0 4px rgba(46,197,181,.18)}
-h1{margin:0;font-size:30px;line-height:1.15;font-weight:800;letter-spacing:-.02em}
-#status{min-height:1.3em;margin:10px 0 0;font-size:16px;font-weight:700;color:rgba(255,255,255,.88)}
-.stage{position:relative;width:250px;height:250px;margin:18px auto 0;display:flex;align-items:center;justify-content:center}
+h1{margin:0;font-size:clamp(22px,4.2svh,30px);line-height:1.15;font-weight:800;letter-spacing:-.02em;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+#status{min-height:1.2em;margin:clamp(4px,1svh,10px) 0 0;font-size:clamp(14px,2svh,16px);font-weight:700;color:rgba(255,255,255,.88)}
+.stage{position:relative;width:clamp(148px,30svh,250px);height:clamp(148px,30svh,250px);margin:clamp(6px,1.6svh,18px) auto 0;display:flex;align-items:center;justify-content:center}
 .stage::before,.stage::after{content:"";position:absolute;border-radius:50%;border:2px solid rgba(139,92,246,.42)}
-.stage::before{width:246px;height:246px;animation:ring 18s linear infinite}
+.stage::before{width:98%;height:98%;animation:ring 18s linear infinite}
 .stage.live::before{animation-duration:6s}
-.stage::after{width:204px;height:204px}
-#toggle{position:relative;z-index:1;width:156px;height:156px;border:0;border-radius:50%;background:radial-gradient(circle at 38% 32%, #a78bfa 0%, #8b5cf6 46%, #6d46e6 100%);color:#fff;box-shadow:0 14px 40px rgba(109,70,230,.45);display:flex;align-items:center;justify-content:center;cursor:pointer}
+.stage::after{width:82%;height:82%}
+#toggle{position:relative;z-index:1;width:62%;height:62%;border:0;border-radius:50%;background:radial-gradient(circle at 38% 32%, #a78bfa 0%, #8b5cf6 46%, #6d46e6 100%);color:#fff;box-shadow:0 14px 40px rgba(109,70,230,.45);display:flex;align-items:center;justify-content:center;cursor:pointer}
 #toggle:active{transform:scale(.98)}
-#toggle svg{width:62px;height:62px;display:none}
+#toggle svg{width:40%;height:40%;display:none}
 #toggle svg.show{display:block}
-#wave{display:flex;align-items:center;justify-content:center;gap:5px;height:42px;margin:8px 0 12px}
-#wave span{width:5px;border-radius:4px;background:#9a93b0;height:var(--h);transform-origin:center;transform:scaleY(.45);opacity:.55}
+#wave{display:flex;align-items:center;justify-content:center;gap:5px;height:clamp(22px,4.5svh,42px);margin:clamp(4px,1svh,8px) 0 clamp(4px,1svh,12px)}
+#wave span{width:5px;border-radius:4px;background:#9a93b0;height:min(var(--h),100%);transform-origin:center;transform:scaleY(.45);opacity:.55}
 #wave.playing span{background:#2ec5b5;opacity:1;animation:wave 1.05s ease-in-out infinite;animation-delay:var(--d)}
 @keyframes wave{0%,100%{transform:scaleY(.4)}50%{transform:scaleY(1.15)}}
 @keyframes ring{to{transform:rotate(360deg)}}
-footer{padding:8px 22px 22px;text-align:center}
-.hint{margin:0 0 6px;font-size:16px;font-weight:400;color:rgba(255,255,255,.72)}
-#credit{margin:0;font-size:14px}
+footer{padding:clamp(4px,1svh,8px) 22px clamp(8px,2svh,22px);text-align:center}
+.hint{margin:0 0 6px;font-size:clamp(13px,1.9svh,16px);font-weight:400;color:rgba(255,255,255,.72)}
+#credit{margin:0;font-size:clamp(12px,1.6svh,14px)}
 #credit a{color:rgba(255,255,255,.5);text-decoration:none}
 .noscript{margin:0;padding:16px 18px;text-align:center;font-size:20px;font-weight:800;line-height:1.3;color:#ff2a2a;background:#3a1016;border-bottom:4px solid #ff2a2a;animation:jsblink 1s step-start infinite}
 @keyframes jsblink{0%,49%{opacity:1}50%,100%{opacity:.15}}
+@media (max-height:700px){
+#mark{width:52px;height:52px;margin-bottom:8px;border-radius:14px}
+h1{font-size:22px}
+.pill{margin-bottom:8px}
+.stage{width:156px;height:156px;margin-top:8px}
+#wave{height:26px}
+footer{padding-bottom:10px}
+}
 @media (prefers-reduced-motion:reduce){.noscript{animation:none;opacity:1;border-bottom:4px solid #ff2a2a}}
 </style>
 <script defer src="/reader.js"></script>
@@ -202,8 +210,8 @@ let debugBox=null;
 function armReceiver(recv){
 if(!recv)return;
 audioReceiver=recv;
-try{if(typeof recv.jitterBufferTarget!=="undefined")recv.jitterBufferTarget=500;}catch(e){}
-try{if(typeof recv.playoutDelayHint!=="undefined")recv.playoutDelayHint=0.5;}catch(e){}
+try{if(typeof recv.jitterBufferTarget!=="undefined")recv.jitterBufferTarget=200;}catch(e){}
+try{if(typeof recv.playoutDelayHint!=="undefined")recv.playoutDelayHint=0.2;}catch(e){}
 }
 function ensureDebug(){
 if(!debugOn||debugBox)return;
