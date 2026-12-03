@@ -19,11 +19,11 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case r.Method == http.MethodOptions:
 		w.WriteHeader(http.StatusNoContent)
 	case (r.Method == http.MethodGet || r.Method == http.MethodHead) && path == "/":
-		title, host, started := s.pageMeta()
-		s.writeBytes(w, http.StatusOK, "text/html; charset=utf-8", []byte(listenerHTML(title, host, started)), r.Method == http.MethodHead)
+		title, host, started, full := s.pageMeta()
+		s.writeBytes(w, http.StatusOK, "text/html; charset=utf-8", []byte(listenerHTML(title, host, started, full)), r.Method == http.MethodHead)
 	case (r.Method == http.MethodGet || r.Method == http.MethodHead) && path == "/earfi.json":
-		title, host, started := s.pageMeta()
-		body, _ := json.Marshal(map[string]any{"title": title, "host": host, "started": started})
+		title, host, started, full := s.pageMeta()
+		body, _ := json.Marshal(map[string]any{"title": title, "host": host, "started": started, "full": full})
 		s.writeBytes(w, http.StatusOK, "application/json; charset=utf-8", body, r.Method == http.MethodHead)
 	case (r.Method == http.MethodGet || r.Method == http.MethodHead) && path == "/reader.js":
 		s.writeBytes(w, http.StatusOK, "text/javascript; charset=utf-8", readerJS, r.Method == http.MethodHead)
@@ -59,6 +59,10 @@ func (s *server) handleOffer(w http.ResponseWriter, r *http.Request) {
 	}
 	id, answer, err := s.acceptOffer(string(body))
 	if err != nil {
+		if errors.Is(err, errBroadcastFull) {
+			writeError(w, http.StatusServiceUnavailable, err.Error())
+			return
+		}
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
@@ -96,7 +100,7 @@ func (s *server) handleTrickle(w http.ResponseWriter, r *http.Request, path stri
 	w.WriteHeader(http.StatusNoContent)
 }
 
-func (s *server) pageMeta() (string, string, int64) {
+func (s *server) pageMeta() (string, string, int64, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	title := s.title
@@ -107,7 +111,7 @@ func (s *server) pageMeta() (string, string, int64) {
 	if host == "" {
 		host = "this iPhone"
 	}
-	return title, host, s.started
+	return title, host, s.started, s.overCapLocked()
 }
 
 func (s *server) writeBytes(w http.ResponseWriter, status int, contentType string, body []byte, head bool) {

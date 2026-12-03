@@ -1,7 +1,26 @@
 import AVFoundation
 import AudioToolbox
 import Foundation
+import QuartzCore
 import os
+
+/// One render-callback slice. Filled on the realtime thread, read on the capture queue.
+private struct CaptureStamp {
+    var entered: UInt64 = 0
+    var spent: UInt64 = 0
+    var sinceReturn: UInt64 = 0
+    var host: UInt64 = 0
+    var sample: Double = 0
+    var frames: Int = 0
+}
+
+/// os_unfair_lock for the render thread. NSLock can park that thread behind the encoder.
+private final class UnfairLock {
+    private var unfair = os_unfair_lock()
+
+    func lock() { os_unfair_lock_lock(&unfair) }
+    func unlock() { os_unfair_lock_unlock(&unfair) }
+}
 
 /// Microphone to 20 ms Opus packets. The system picks the input: built-in mic,
 /// wired headset, USB-C, or a Bluetooth headset in call mode.
@@ -56,6 +75,9 @@ final class AudioCapture {
     private var routeMonitor: NSObjectProtocol?
     private var lastLevelAt = Date.distantPast
     private var running = false
+    /// Idle level meter. Never set together with `running`.
+    private var previewing = false
+    private var previewTap = false
     private var observers: [NSObjectProtocol] = []
     private let mixLock = NSLock()
     private var gain: Float = 1
@@ -74,13 +96,17 @@ final class AudioCapture {
     private var silenceNode: AVAudioSourceNode?
     private var levelerGain: Float = 1
     private var levelerWasOn = false
-    /// Every session and engine mutation. Never the main thread.
+    /// Every session and engine mutation. Never the main thread, and never the
+    /// realtime render thread. Capture slices are copied there and encoded here.
     private static let queueKey = DispatchSpecificKey<UInt8>()
     private let audioQueue: DispatchQueue = {
-        let queue = DispatchQueue(label: "channel.roomcast.go.audio", qos: .userInitiated)
+        let queue = DispatchQueue(label: "channel.roomcast.go.audio", qos: .userInteractive)
         queue.setSpecific(key: AudioCapture.queueKey, value: 1)
         return queue
     }()
+    /// Encode, convert, and the drift measurement. Separate from `audioQueue`
+    /// so a route rebuild can wait for the in-flight slice without deadlocking.
+    private let captureQueue = DispatchQueue(label: "channel.roomcast.go.capture", qos: .userInteractive)
     private var pendingRebuild: DispatchWorkItem?
     private var rebuilding = false
     private var rebuildAgain = false
@@ -91,6 +117,39 @@ final class AudioCapture {
     private var clearInterruption = false
     private var pullScratch: AVAudioPCMBuffer?
     private var convertOut: AVAudioPCMBuffer?
+    /// Render-callback capture. The installTap path coalesces a 20 ms IO cycle into 100 ms.
+    private var sinkNode: AVAudioSinkNode?
+    private var captureSlots: [AVAudioPCMBuffer] = []
+    private var slotStamps: [CaptureStamp] = []
+    private var slotWrite = 0
+    private var slotRead = 0
+    private var slotFilled = 0
+    private var slotOverruns = 0
+    private let slotLock = UnfairLock()
+    private var captureWake = DispatchSemaphore(value: 0)
+    private var captureQuiesced = DispatchSemaphore(value: 0)
+    private var captureWorkerOn = false
+    /// `CACurrentMediaTime` of the last render callback. The lock screen can
+    /// leave `AVAudioEngine.isRunning` true while the sink is no longer pulled.
+    private var lastCallbackAt = 0.0
+    private var silenceWatch: DispatchSourceTimer?
+    private var legacyTap = false
+    private var captureIsSink = false
+    #if DEBUG
+    /// Realtime thread only. mach time when the previous callback returned.
+    private var lastCallbackReturn: UInt64 = 0
+    private var clockHave = false
+    private var clockOrigin: UInt64 = 0
+    private var clockFrames = 0
+    private var clockHostOrigin: UInt64 = 0
+    private var clockSampleOrigin = 0.0
+    private var clockLast: UInt64 = 0
+    private var clockPpm = 0.0
+    private var clockHostPpm = 0.0
+    private var clockLateMs = 0.0
+    private var clockCostUs = 0.0
+    private var timebase = mach_timebase_info_data_t(numer: 0, denom: 0)
+    #endif
     private let paceQueue = DispatchQueue(label: "channel.roomcast.go.pace")
     private let paceLock = NSLock()
     private var outbound: [Data] = []
@@ -103,6 +162,39 @@ final class AudioCapture {
     private var packetsSent = 0
     private var packetsDropped = 0
     private var lastReport = Date.distantPast
+    #if DEBUG
+    /// Latest two-second capture summary. Debug builds only.
+    var onCaptureDebug: ((String) -> Void)?
+    private var dbgCallbacks = 0
+    private var dbgInFrames = 0
+    private var dbgMinFrames = 0
+    private var dbgMaxFrames = 0
+    private var dbgOpus = 0
+    private var dbgMaxQueue = 0
+    private var dbgHaveStamp = false
+    private var dbgLastMach: UInt64 = 0
+    private var dbgLastHost: UInt64 = 0
+    private var dbgWall = 0.0
+    private var dbgHostWall = 0.0
+    private var dbgHostSpans = 0
+    private var dbgCostSum = 0.0
+    private var dbgIdleSum = 0.0
+    private var dbgIdleSpans = 0
+    private var dbgLateSum = 0.0
+    private var dbgLateSpans = 0
+    private var dbgLastSample = 0.0
+    private var dbgSampleSum = 0.0
+    private var dbgSampleSpans = 0
+    private var dbgDiscardBase = 0
+    private var dbgSessionHz = 0.0
+    private var dbgIO = 0.0
+    private var dbgNodeInHz = 0.0
+    private var dbgNodeOutHz = 0.0
+    private var dbgTapHz = 0.0
+    private var dbgConvInHz = 0.0
+    private var dbgConvOutHz = 0.0
+    private var dbgPath = "tap"
+    #endif
 
     /// Lists inputs and prefers a USB or other external port over the built-in mic.
     /// Safe to call before Start. Does not start the audio engine.
@@ -122,6 +214,22 @@ final class AudioCapture {
             ) { [weak self] note in
                 self?.ingestRouteChange(note)
             }
+        }
+    }
+
+    /// Level meter for the current input. Requires microphone permission already
+    /// granted: starting the input node is what would otherwise show the system prompt.
+    /// No-op while a broadcast is running.
+    func startPreview() {
+        audioQueue.async { [weak self] in
+            self?.startPreviewOnQueue()
+        }
+    }
+
+    /// Stops the idle meter and releases the session so the orange mic dot goes away.
+    func stopPreview() {
+        audioQueue.async { [weak self] in
+            self?.stopPreviewOnQueue(deactivate: true)
         }
     }
 
@@ -179,7 +287,7 @@ final class AudioCapture {
     }
 
     /// Volume boost and mute. Line inputs are not levelled: unity is 0 dB.
-    /// Call from the main thread; the values are read on the tap thread.
+    /// Call from the main thread; the values are read on the capture queue.
     func setMix(gain: Float, muted: Bool) {
         let clamped: Float = musicActive ? min(2, max(0, gain)) : min(3, max(0.5, gain))
         let wantLeveler = !musicActive && voiceProcessing && clamped > 1.001
@@ -207,6 +315,9 @@ final class AudioCapture {
 
     private func startOnQueue() throws {
         if running { return }
+        if isPreviewing() {
+            stopPreviewOnQueue(deactivate: false)
+        }
         do {
             // Voice keeps `.default` plus voice processing on the built-in mic.
             // Music uses `.measurement` so USB audio is not gained or denoised.
@@ -214,13 +325,28 @@ final class AudioCapture {
             try configureSession()
             observeSession()
             try installTap()
-            try startEngine()
+            do {
+                try startEngine()
+            } catch {
+                guard captureIsSink else { throw error }
+                #if DEBUG
+                log.error("sink capture did not start, using the tap: \(error.localizedDescription, privacy: .public)")
+                #endif
+                removeLiveCapture()
+                try installLegacyTap()
+                startCaptureWorker()
+                try startEngine()
+            }
             reapplyBoost()
+            mixLock.lock()
             running = true
+            mixLock.unlock()
             paceLock.lock()
             paceStopped = false
             paceLock.unlock()
             reportInput()
+            noteEngineStarted()
+            startSilenceWatch()
             #if DEBUG
             log.info("capture started")
             #endif
@@ -261,10 +387,13 @@ final class AudioCapture {
     }
 
     private func tearDownOnQueue() {
+        stopSilenceWatch()
         pendingRebuild?.cancel()
         pendingRebuild = nil
         rebuildAgain = false
+        mixLock.lock()
         running = false
+        mixLock.unlock()
         paceLock.lock()
         outbound.removeAll()
         sendScheduled = false
@@ -274,8 +403,8 @@ final class AudioCapture {
             NotificationCenter.default.removeObserver(observer)
         }
         observers.removeAll()
-        engine.inputNode.removeTap(onBus: 0)
         engine.stop()
+        removeLiveCapture()
         detachSilence()
         voiceProcessing = false
         hardwareLeveler = false
@@ -292,15 +421,27 @@ final class AudioCapture {
         musicActive = musicPreferred && line
         // Line cards clip if the voice processor or AGC is left on. Measurement
         // mode leaves the samples alone. The built-in mic keeps .default.
+        // Hands-free Bluetooth forces an 8/16 kHz voice clock and will resample
+        // a 48 kHz USB input onto it. Measurement mode on a line input leaves
+        // that clock out. A Bluetooth mic still gets it when the input is not USB.
+        var options: AVAudioSession.CategoryOptions = [.defaultToSpeaker, .allowBluetoothA2DP]
+        if !line {
+            options.insert(.allowBluetoothHFP)
+        }
         try session.setCategory(
             .playAndRecord,
             mode: line ? .measurement : .default,
-            options: [.allowBluetoothHFP, .allowBluetoothA2DP, .defaultToSpeaker]
+            options: options
         )
         try session.setPreferredSampleRate(48_000)
         try session.setPreferredIOBufferDuration(0.02)
         try session.setActive(true)
         applyPreferredInput()
+        // The preferred duration is a hint. Ask again once the route is chosen
+        // so a USB card is not left on the 100 ms period it started with.
+        if session.ioBufferDuration > 0.025 {
+            try? session.setPreferredIOBufferDuration(0.02)
+        }
         if session.sampleRate == 0 {
             try session.setPreferredSampleRate(48_000)
             try session.setActive(true)
@@ -373,15 +514,48 @@ final class AudioCapture {
         pullScratch = AVAudioPCMBuffer(pcmFormat: hardware, frameCapacity: 16_384)
         convertOut = AVAudioPCMBuffer(pcmFormat: target, frameCapacity: 16_384)
         pending.removeAll(keepingCapacity: true)
-        input.removeTap(onBus: 0)
-        let bufferSize = sliceFrames(format: hardware, session: session, unit: input.audioUnit)
-        input.installTap(onBus: 0, bufferSize: bufferSize, format: hardware) { [weak self] buffer, _ in
-            self?.consume(buffer)
+        // Drops the previous render source before installing another. The engine
+        // is stopped first so the realtime thread is not inside the copy.
+        removeLiveCapture()
+        let rendered = input.outputFormat(forBus: 0)
+        if rendered.sampleRate > 0, rendered.channelCount > 0, attachSink(input: input, format: rendered) {
+            if rendered.sampleRate != hardware.sampleRate || rendered.channelCount != hardware.channelCount {
+                guard let retarget = AVAudioConverter(from: rendered, to: target) else {
+                    removeLiveCapture()
+                    try installLegacyTap()
+                engine.prepare()
+                keepOutputAlive()
+                startCaptureWorker()
+                return
+                }
+                retarget.primeMethod = .none
+                self.converter = retarget
+                pullScratch = AVAudioPCMBuffer(pcmFormat: rendered, frameCapacity: 16_384)
+            }
+            captureIsSink = true
+            #if DEBUG
+            rememberCaptureRates(session: session, node: input, tap: rendered)
+            dbgPath = "sink"
+            #endif
+        } else {
+            try installLegacyTap()
         }
         engine.prepare()
+        keepOutputAlive()
+        startCaptureWorker()
+    }
+
+    /// An input-only graph stops being pulled when the screen locks, and
+    /// `isRunning` can stay true. A silent output keeps the IO unit inside the
+    /// background-audio session. Volume stays at zero so the speaker is quiet.
+    private func keepOutputAlive() {
         if voiceProcessing {
             engine.mainMixerNode.outputVolume = 0
+            return
         }
+        let format = engine.outputNode.inputFormat(forBus: 0)
+        guard format.sampleRate > 0, format.channelCount > 0 else { return }
+        connectSilence(format: format)
     }
 
     /// The built-in mic's voice-processing unit renders an output bus for the
@@ -451,13 +625,405 @@ final class AudioCapture {
         engine.mainMixerNode.outputVolume = 1
     }
 
-    /// Tap length follows this slice: the hardware IO size, and never more
-    /// than the unit's maximum frames per slice. The callback reads
-    /// `buffer.frameLength`, which is the count the unit actually rendered.
-    private func sliceFrames(format: AVAudioFormat, session: AVAudioSession, unit: AudioUnit?) -> AVAudioFrameCount {
+    /// Pulls the input at the audio unit's own slice. `installTap` ignores the
+    /// requested size and delivers 100 ms even when the session IO buffer is 20 ms.
+    /// The block only copies. Opus runs on `captureQueue`, because encoding here
+    /// held the render thread past the 20 ms slice and the next pull arrived late.
+    private func attachSink(input: AVAudioInputNode, format: AVAudioFormat) -> Bool {
+        captureSlots = (0..<8).compactMap { _ in AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 8_192) }
+        guard captureSlots.count == 8 else { return false }
+        slotStamps = Array(repeating: CaptureStamp(), count: captureSlots.count)
+        let sink = AVAudioSinkNode { [weak self] time, frameCount, audioBufferList -> OSStatus in
+            self?.ingestSink(frameCount: frameCount, list: audioBufferList, time: time)
+            return noErr
+        }
+        engine.attach(sink)
+        engine.connect(input, to: sink, format: format)
+        sinkNode = sink
+        return true
+    }
+
+    private func ingestSink(frameCount: AVAudioFrameCount, list: UnsafePointer<AudioBufferList>, time: UnsafePointer<AudioTimeStamp>) {
+        guard frameCount > 0 else { return }
+        noteCallbackArrived()
+        #if DEBUG
+        let entered = mach_absolute_time()
+        let sinceReturn = lastCallbackReturn == 0 ? 0 : entered &- lastCallbackReturn
+        let (host, sample) = captureTimes(time.pointee.mFlags, host: time.pointee.mHostTime, sample: time.pointee.mSampleTime)
+        #else
+        let entered: UInt64 = 0
+        let sinceReturn: UInt64 = 0
+        let host: UInt64 = 0
+        let sample = 0.0
+        #endif
+        guard let (index, dst) = beginSlot() else {
+            #if DEBUG
+            lastCallbackReturn = mach_absolute_time()
+            #endif
+            return
+        }
+        let src = UnsafeMutableAudioBufferListPointer(UnsafeMutablePointer(mutating: list))
+        let out = UnsafeMutableAudioBufferListPointer(dst.mutableAudioBufferList)
+        let bytesPerFrame = max(1, Int(dst.format.streamDescription.pointee.mBytesPerFrame))
+        let cap = Int(frameCount) * bytesPerFrame
+        let buffers = min(src.count, out.count)
+        for bufferIndex in 0..<buffers {
+            guard let from = src[bufferIndex].mData, let to = out[bufferIndex].mData else { continue }
+            var bytes = Int(src[bufferIndex].mDataByteSize)
+            if bytes == 0 { bytes = cap }
+            bytes = min(bytes, cap)
+            let dstCap = Int(out[bufferIndex].mDataByteSize)
+            if dstCap > 0 { bytes = min(bytes, dstCap) }
+            guard bytes > 0 else { continue }
+            memcpy(to, from, bytes)
+        }
+        dst.frameLength = frameCount
+        #if DEBUG
+        let spent = mach_absolute_time() &- entered
+        #else
+        let spent: UInt64 = 0
+        #endif
+        commitSlot(index, stamp: CaptureStamp(
+            entered: entered,
+            spent: spent,
+            sinceReturn: sinceReturn,
+            host: host,
+            sample: sample,
+            frames: Int(frameCount)
+        ))
+        #if DEBUG
+        lastCallbackReturn = mach_absolute_time()
+        #endif
+    }
+
+    private func installLegacyTap() throws {
+        let input = engine.inputNode
+        let hardware = input.inputFormat(forBus: 0)
+        guard hardware.sampleRate > 0, hardware.channelCount > 0 else {
+            throw CaptureError(message: "The microphone has no audio format yet. Plug it in and tap Start again.")
+        }
+        if hardware.sampleRate != converter?.inputFormat.sampleRate
+            || hardware.channelCount != converter?.inputFormat.channelCount {
+            guard let target = targetFormat, let retarget = AVAudioConverter(from: hardware, to: target) else {
+                throw CaptureError(message: "Could not convert the input to 48 kHz.")
+            }
+            retarget.primeMethod = .none
+            converter = retarget
+            pullScratch = AVAudioPCMBuffer(pcmFormat: hardware, frameCapacity: 16_384)
+        }
+        if captureSlots.isEmpty {
+            captureSlots = (0..<8).compactMap { _ in AVAudioPCMBuffer(pcmFormat: hardware, frameCapacity: 8_192) }
+            slotStamps = Array(repeating: CaptureStamp(), count: captureSlots.count)
+        }
+        let bufferSize = sliceFrames(format: hardware, unit: input.audioUnit)
+        input.installTap(onBus: 0, bufferSize: bufferSize, format: hardware) { [weak self] buffer, time in
+            guard let self, buffer.frameLength > 0 else { return }
+            self.noteCallbackArrived()
+            #if DEBUG
+            let entered = mach_absolute_time()
+            let sinceReturn = self.lastCallbackReturn == 0 ? 0 : entered &- self.lastCallbackReturn
+            let host = time.isHostTimeValid ? time.hostTime : 0
+            let sample = time.isSampleTimeValid ? Double(time.sampleTime) : 0
+            #else
+            let entered: UInt64 = 0
+            let sinceReturn: UInt64 = 0
+            let host: UInt64 = 0
+            let sample = 0.0
+            #endif
+            guard let (index, dst) = self.beginSlot() else {
+                #if DEBUG
+                self.lastCallbackReturn = mach_absolute_time()
+                #endif
+                return
+            }
+            self.copyBuffer(buffer, into: dst)
+            #if DEBUG
+            let spent = mach_absolute_time() &- entered
+            #else
+            let spent: UInt64 = 0
+            #endif
+            self.commitSlot(index, stamp: CaptureStamp(
+                entered: entered,
+                spent: spent,
+                sinceReturn: sinceReturn,
+                host: host,
+                sample: sample,
+                frames: Int(buffer.frameLength)
+            ))
+            #if DEBUG
+            self.lastCallbackReturn = mach_absolute_time()
+            #endif
+        }
+        legacyTap = true
+        captureIsSink = false
+        #if DEBUG
+        rememberCaptureRates(session: AVAudioSession.sharedInstance(), node: input, tap: hardware)
+        dbgPath = "tap"
+        #endif
+    }
+
+    private func removeLiveCapture() {
+        if engine.isRunning {
+            engine.stop()
+        }
+        stopCaptureWorker()
+        if legacyTap {
+            engine.inputNode.removeTap(onBus: 0)
+            legacyTap = false
+        }
+        if let sinkNode {
+            engine.disconnectNodeInput(sinkNode)
+            if engine.attachedNodes.contains(sinkNode) {
+                engine.detach(sinkNode)
+            }
+            self.sinkNode = nil
+        }
+        slotLock.lock()
+        captureSlots = []
+        slotStamps = []
+        slotWrite = 0
+        slotRead = 0
+        slotFilled = 0
+        slotOverruns = 0
+        slotLock.unlock()
+        captureIsSink = false
+        #if DEBUG
+        lastCallbackReturn = 0
+        clockHave = false
+        dbgHaveStamp = false
+        #endif
+    }
+
+    /// A slot the realtime thread may fill. The buffer reference is taken under
+    /// the lock so the slot array is not touched from two threads. The worker
+    /// does not read this slot until `commitSlot` publishes it.
+    private func beginSlot() -> (Int, AVAudioPCMBuffer)? {
+        slotLock.lock()
+        defer { slotLock.unlock() }
+        guard captureWorkerOn, !captureSlots.isEmpty else { return nil }
+        if slotFilled >= captureSlots.count {
+            slotOverruns += 1
+            return nil
+        }
+        return (slotWrite, captureSlots[slotWrite])
+    }
+
+    private func commitSlot(_ index: Int, stamp: CaptureStamp) {
+        slotLock.lock()
+        if captureSlots.isEmpty || index >= slotStamps.count {
+            slotLock.unlock()
+            return
+        }
+        slotStamps[index] = stamp
+        slotWrite = (index + 1) % captureSlots.count
+        slotFilled += 1
+        slotLock.unlock()
+        captureWake.signal()
+    }
+
+    /// The render thread only stores a time. The watchdog reads it.
+    private func noteCallbackArrived() {
+        slotLock.lock()
+        lastCallbackAt = CACurrentMediaTime()
+        slotLock.unlock()
+    }
+
+    private func noteEngineStarted() {
+        slotLock.lock()
+        lastCallbackAt = CACurrentMediaTime()
+        slotLock.unlock()
+    }
+
+    private func callbacksStalled(for seconds: Double) -> Bool {
+        slotLock.lock()
+        let last = lastCallbackAt
+        slotLock.unlock()
+        if last <= 0 { return true }
+        return CACurrentMediaTime() - last > seconds
+    }
+
+    private func startSilenceWatch() {
+        stopSilenceWatch()
+        let timer = DispatchSource.makeTimerSource(queue: audioQueue)
+        timer.schedule(deadline: .now() + 1, repeating: 1, leeway: .milliseconds(200))
+        timer.setEventHandler { [weak self] in
+            self?.resumeIfSilent()
+        }
+        silenceWatch = timer
+        timer.resume()
+    }
+
+    private func stopSilenceWatch() {
+        silenceWatch?.cancel()
+        silenceWatch = nil
+    }
+
+    /// Session stays active across the lock screen. Background audio keeps the
+    /// process, and the Go server with it, only while this session is running.
+    func keepSessionActive() {
+        audioQueue.async { [weak self] in
+            guard let self, self.running else { return }
+            try? AVAudioSession.sharedInstance().setActive(true)
+        }
+    }
+
+    /// Same rebuild a USB unplug uses, when the sink has stopped or the engine
+    /// has stopped. Safe to call from the main thread or `audioQueue`.
+    func resumeIfSilent() {
+        let work = { [weak self] in
+            guard let self, self.running, !self.rebuilding else { return }
+            let dead = !self.engine.isRunning
+            let stalled = self.callbacksStalled(for: 1)
+            guard dead || stalled else { return }
+            try? AVAudioSession.sharedInstance().setActive(true)
+            self.enqueueRebuild(force: true)
+        }
+        if DispatchQueue.getSpecific(key: Self.queueKey) != nil {
+            work()
+        } else {
+            audioQueue.async(execute: work)
+        }
+    }
+
+    private func startCaptureWorker() {
+        slotLock.lock()
+        if captureWorkerOn {
+            slotLock.unlock()
+            return
+        }
+        captureWake = DispatchSemaphore(value: 0)
+        captureQuiesced = DispatchSemaphore(value: 0)
+        captureWorkerOn = true
+        slotLock.unlock()
+        captureQueue.async { [weak self] in
+            self?.captureWorker()
+        }
+    }
+
+    /// Blocks until the worker has left `consume`. Call only from `audioQueue`,
+    /// and only after the render callback has stopped.
+    private func stopCaptureWorker() {
+        slotLock.lock()
+        let running = captureWorkerOn
+        captureWorkerOn = false
+        slotLock.unlock()
+        guard running else { return }
+        captureWake.signal()
+        captureQuiesced.wait()
+    }
+
+    private func captureWorker() {
+        while true {
+            captureWake.wait()
+            slotLock.lock()
+            if !captureWorkerOn {
+                slotLock.unlock()
+                captureQuiesced.signal()
+                return
+            }
+            if slotFilled == 0 || captureSlots.isEmpty {
+                slotLock.unlock()
+                continue
+            }
+            let index = slotRead
+            let buffer = captureSlots[index]
+            let stamp = index < slotStamps.count ? slotStamps[index] : CaptureStamp()
+            slotLock.unlock()
+            #if DEBUG
+            observeClock(stamp)
+            #endif
+            consume(buffer, stamp: stamp)
+            slotLock.lock()
+            if !captureSlots.isEmpty {
+                slotRead = (slotRead + 1) % captureSlots.count
+                if slotFilled > 0 { slotFilled -= 1 }
+            }
+            slotLock.unlock()
+        }
+    }
+
+    private func copyBuffer(_ buffer: AVAudioPCMBuffer, into dst: AVAudioPCMBuffer) {
+        let src = UnsafeMutableAudioBufferListPointer(buffer.mutableAudioBufferList)
+        let out = UnsafeMutableAudioBufferListPointer(dst.mutableAudioBufferList)
+        let bytesPerFrame = max(1, Int(dst.format.streamDescription.pointee.mBytesPerFrame))
+        let cap = Int(min(buffer.frameLength, dst.frameCapacity)) * bytesPerFrame
+        let buffers = min(src.count, out.count)
+        for index in 0..<buffers {
+            guard let from = src[index].mData, let to = out[index].mData else { continue }
+            let bytes = min(Int(src[index].mDataByteSize), cap)
+            guard bytes > 0 else { continue }
+            memcpy(to, from, bytes)
+        }
+        dst.frameLength = min(buffer.frameLength, dst.frameCapacity)
+    }
+
+    #if DEBUG
+    /// `mFlags` is `AudioTimeStampFlags` in the Swift overlay and `UInt32` in the C struct.
+    /// Both overloads exist so either import compiles.
+    private func captureTimes(_ flags: AudioTimeStampFlags, host: UInt64, sample: Double) -> (UInt64, Double) {
+        (
+            flags.contains(.hostTimeValid) ? host : 0,
+            flags.contains(.sampleTimeValid) ? sample : 0
+        )
+    }
+
+    private func captureTimes(_ flags: UInt32, host: UInt64, sample: Double) -> (UInt64, Double) {
+        captureTimes(AudioTimeStampFlags(rawValue: flags), host: host, sample: sample)
+    }
+
+    private func machSeconds(_ ticks: UInt64) -> Double {
+        if timebase.denom == 0 { mach_timebase_info(&timebase) }
+        return Double(ticks) * Double(timebase.numer) / Double(timebase.denom) / 1_000_000_000
+    }
+
+    /// Delivered frames against mach time and against `mHostTime`. Measurement
+    /// only. Release builds do not resample.
+    private func observeClock(_ stamp: CaptureStamp) {
+        let now = stamp.entered
+        if !clockHave {
+            clockHave = true
+            clockOrigin = now
+            clockFrames = 0
+            clockHostOrigin = stamp.host
+            clockSampleOrigin = stamp.sample
+            clockLast = now
+            return
+        }
+        clockFrames += stamp.frames
+        let wall = machSeconds(now &- clockOrigin)
+        if wall >= 10, clockFrames > 0 {
+            let hz = Double(clockFrames) / wall
+            clockPpm = (hz - 48_000) / 48_000 * 1_000_000
+            if stamp.host > clockHostOrigin {
+                let hostWall = machSeconds(stamp.host &- clockHostOrigin)
+                if hostWall > 1 {
+                    let hostHz = Double(clockFrames) / hostWall
+                    clockHostPpm = (hostHz - 48_000) / 48_000 * 1_000_000
+                }
+            }
+            clockOrigin = now
+            clockFrames = 0
+            clockHostOrigin = stamp.host
+            clockSampleOrigin = stamp.sample
+        }
+        clockLast = now
+        if stamp.host > 0, now >= stamp.host {
+            let late = machSeconds(now &- stamp.host) * 1000
+            clockLateMs += (late - clockLateMs) * 0.05
+        }
+        if stamp.spent > 0 {
+            let cost = machSeconds(stamp.spent) * 1_000_000
+            clockCostUs += (cost - clockCostUs) * 0.05
+        }
+    }
+    #endif
+
+    /// About 20 ms, one Opus frame. Asking for `ioBufferDuration` made a USB
+    /// card's 100 ms period the tap size, so five frames left in one clump.
+    /// The callback still reports whatever the device actually rendered.
+    private func sliceFrames(format: AVAudioFormat, unit: AudioUnit?) -> AVAudioFrameCount {
         let rate = format.sampleRate > 0 ? format.sampleRate : 48_000
-        let duration = session.ioBufferDuration > 0 ? session.ioBufferDuration : 0.02
-        var frames = AVAudioFrameCount((rate * duration).rounded())
+        var frames = AVAudioFrameCount((rate * 0.02).rounded())
         if frames < 256 { frames = 256 }
         guard let unit else { return frames }
         var maxFrames: UInt32 = 0
@@ -476,8 +1042,11 @@ final class AudioCapture {
         return frames
     }
 
-    private func consume(_ buffer: AVAudioPCMBuffer) {
-        guard running, let converter, let targetFormat else { return }
+    private func consume(_ buffer: AVAudioPCMBuffer, stamp: CaptureStamp) {
+        mixLock.lock()
+        let live = running
+        mixLock.unlock()
+        guard live, let converter, let targetFormat else { return }
         let incoming = Int(buffer.frameLength)
         guard incoming > 0 else { return }
         framesIn += incoming
@@ -537,6 +1106,11 @@ final class AudioCapture {
         if offset < buffer.frameLength {
             framesDiscarded += Int(buffer.frameLength - offset)
         }
+        #if DEBUG
+        noteCaptureTick(frames: incoming, rate: buffer.format.sampleRate, stamp: stamp)
+        #else
+        _ = stamp
+        #endif
         maybeLogStats()
     }
 
@@ -746,6 +1320,10 @@ final class AudioCapture {
     private func handoff(_ packet: Data) {
         paceLock.lock()
         outbound.append(packet)
+        #if DEBUG
+        dbgOpus += 1
+        if outbound.count > dbgMaxQueue { dbgMaxQueue = outbound.count }
+        #endif
         let overflow = outbound.count - 50
         if overflow > 0 {
             outbound.removeFirst(overflow)
@@ -775,6 +1353,158 @@ final class AudioCapture {
             onPacket?(packet)
         }
     }
+
+    #if DEBUG
+    private func rememberCaptureRates(session: AVAudioSession, node: AVAudioInputNode, tap: AVAudioFormat) {
+        dbgSessionHz = session.sampleRate
+        dbgIO = session.ioBufferDuration
+        dbgNodeInHz = node.inputFormat(forBus: 0).sampleRate
+        dbgNodeOutHz = node.outputFormat(forBus: 0).sampleRate
+        dbgTapHz = tap.sampleRate
+        dbgConvInHz = converter?.inputFormat.sampleRate ?? tap.sampleRate
+        dbgConvOutHz = converter?.outputFormat.sampleRate ?? 48_000
+        dbgHaveStamp = false
+    }
+
+    /// Rates use the gaps between callbacks. Counting the callback that opens
+    /// the window as well as the one that closes it turned a steady 10 Hz of
+    /// 100 ms buffers into a reported 10.5 Hz and 52.5 Opus frames per second.
+    /// `wall` is mach time between callback entries. `host` is `mHostTime` between
+    /// the same entries. wall > host means the callback was delivered late.
+    /// host > 20 ms with wall ≈ host means the HAL clock itself is slow.
+    /// `cost` is how long our copy held the render thread. `ppm` / `hostppm`
+    /// are the last completed 10 s window (0 until the first one finishes).
+    private func noteCaptureTick(frames: Int, rate: Double, stamp: CaptureStamp) {
+        if !dbgHaveStamp || dbgLastMach == 0 {
+            dbgHaveStamp = true
+            dbgLastMach = stamp.entered
+            dbgLastHost = stamp.host
+            dbgLastSample = stamp.sample
+            dbgMinFrames = frames
+            dbgMaxFrames = frames
+            dbgInFrames = 0
+            dbgCallbacks = 0
+            dbgWall = 0
+            dbgHostWall = 0
+            dbgHostSpans = 0
+            dbgCostSum = 0
+            dbgIdleSum = 0
+            dbgIdleSpans = 0
+            dbgLateSum = 0
+            dbgLateSpans = 0
+            dbgSampleSum = 0
+            dbgSampleSpans = 0
+            dbgDiscardBase = framesDiscarded
+            paceLock.lock()
+            dbgOpus = 0
+            dbgMaxQueue = 0
+            paceLock.unlock()
+            return
+        }
+        let gap = machSeconds(stamp.entered &- dbgLastMach)
+        dbgLastMach = stamp.entered
+        if stamp.host > 0, dbgLastHost > 0, stamp.host > dbgLastHost {
+            dbgHostWall += machSeconds(stamp.host &- dbgLastHost)
+            dbgHostSpans += 1
+        }
+        dbgLastHost = stamp.host
+        if stamp.sample > dbgLastSample {
+            dbgSampleSum += stamp.sample - dbgLastSample
+            dbgSampleSpans += 1
+        }
+        dbgLastSample = stamp.sample
+        dbgCostSum += machSeconds(stamp.spent)
+        if stamp.sinceReturn > 0 {
+            dbgIdleSum += machSeconds(stamp.sinceReturn)
+            dbgIdleSpans += 1
+        }
+        if stamp.host > 0, stamp.entered >= stamp.host {
+            dbgLateSum += machSeconds(stamp.entered &- stamp.host)
+            dbgLateSpans += 1
+        }
+        dbgWall += gap
+        dbgCallbacks += 1
+        dbgInFrames += frames
+        if frames < dbgMinFrames { dbgMinFrames = frames }
+        if frames > dbgMaxFrames { dbgMaxFrames = frames }
+        guard dbgWall >= 2, dbgCallbacks > 0 else { return }
+        paceLock.lock()
+        let opus = dbgOpus
+        let maxQueue = dbgMaxQueue
+        dbgOpus = 0
+        dbgMaxQueue = 0
+        paceLock.unlock()
+        slotLock.lock()
+        let over = slotOverruns
+        slotOverruns = 0
+        slotLock.unlock()
+        let callbacks = dbgCallbacks
+        let incoming = dbgInFrames
+        let minFrames = dbgMinFrames
+        let maxFrames = dbgMaxFrames
+        let wall = dbgWall
+        let hostMs = dbgHostSpans > 0 ? dbgHostWall / Double(dbgHostSpans) * 1000 : 0
+        let costUs = dbgCostSum / Double(callbacks) * 1_000_000
+        let idleMs = dbgIdleSpans > 0 ? dbgIdleSum / Double(dbgIdleSpans) * 1000 : 0
+        let lateMs = dbgLateSpans > 0 ? dbgLateSum / Double(dbgLateSpans) * 1000 : clockLateMs
+        let sampleDelta = dbgSampleSpans > 0 ? dbgSampleSum / Double(dbgSampleSpans) : 0
+        let discarded = framesDiscarded - dbgDiscardBase
+        let pendingCount = pending.count
+        dbgCallbacks = 0
+        dbgInFrames = 0
+        dbgWall = 0
+        dbgHostWall = 0
+        dbgHostSpans = 0
+        dbgCostSum = 0
+        dbgIdleSum = 0
+        dbgIdleSpans = 0
+        dbgLateSum = 0
+        dbgLateSpans = 0
+        dbgSampleSum = 0
+        dbgSampleSpans = 0
+        dbgMinFrames = frames
+        dbgMaxFrames = frames
+        dbgDiscardBase = framesDiscarded
+        let hz = rate > 0 ? rate : 48_000
+        let audioMin = Double(minFrames) / hz * 1000
+        let audioMax = Double(maxFrames) / hz * 1000
+        let wallMs = wall / Double(callbacks) * 1000
+        let line = String(
+            format: "opus/s %.1f  cb/s %.1f  audio %.1f–%.1f ms  fr %d–%d  wall %.1f ms  host %.1f ms  ppm %.0f  hostppm %.0f  dsmp %.0f  late %.2f  idle %.1f  cost %.0fus  ratio 1  over %d  q %d  src %@  disc %d  pend %d | sess %.0f  io %.0f ms  in %.0f  out %.0f  tap %.0f  conv %.0f>%.0f",
+            Double(opus) / wall,
+            Double(callbacks) / wall,
+            audioMin,
+            audioMax,
+            minFrames,
+            maxFrames,
+            wallMs,
+            hostMs,
+            clockPpm,
+            clockHostPpm,
+            sampleDelta,
+            lateMs,
+            idleMs,
+            costUs,
+            over,
+            maxQueue,
+            dbgPath,
+            discarded,
+            pendingCount,
+            dbgSessionHz,
+            dbgIO * 1000,
+            dbgNodeInHz,
+            dbgNodeOutHz,
+            dbgTapHz,
+            dbgConvInHz,
+            dbgConvOutHz
+        )
+        _ = incoming
+        log.info("\(line, privacy: .public)")
+        DispatchQueue.main.async { [weak self] in
+            self?.onCaptureDebug?(line)
+        }
+    }
+    #endif
 
     private func maybeLogStats() {
         #if DEBUG
@@ -813,7 +1543,10 @@ final class AudioCapture {
             queue: nil
         ) { [weak self] _ in
             self?.audioQueue.async {
-                guard let self, self.running, !self.engine.isRunning else { return }
+                guard let self, self.running, !self.rebuilding, !self.suppressRoute else { return }
+                // A lock often reconfigures the graph and leaves isRunning true
+                // with no sink callbacks. A healthy graph still delivers every 20 ms.
+                if self.engine.isRunning, !self.callbacksStalled(for: 0.5) { return }
                 self.enqueueRebuild(force: true)
             }
         })
@@ -856,13 +1589,15 @@ final class AudioCapture {
 
     private func graphMatchesInput() -> Bool {
         guard let converter else { return false }
-        let hardware = engine.inputNode.inputFormat(forBus: 0)
+        let node = engine.inputNode
+        let hardware = captureIsSink ? node.outputFormat(forBus: 0) : node.inputFormat(forBus: 0)
         // A zero rate means the format is not readable from this thread.
         // Tearing the engine down on that guess is what made the audio click.
         if hardware.sampleRate <= 0 || hardware.channelCount <= 0 {
             return true
         }
         return hardware.sampleRate == converter.inputFormat.sampleRate
+            && hardware.channelCount == converter.inputFormat.channelCount
     }
 
     private func handleInterruption(_ note: Notification) {
@@ -881,7 +1616,10 @@ final class AudioCapture {
             #if DEBUG
             log.info("interruption ended, should resume \(options.contains(.shouldResume), privacy: .public)")
             #endif
+            // Resume a broadcast even when iOS omits shouldResume. The lock
+            // screen and some phone-call endings do that, then leave the sink dead.
             clearInterruption = true
+            try? AVAudioSession.sharedInstance().setActive(true)
             enqueueRebuild(force: true)
         @unknown default:
             break
@@ -901,9 +1639,20 @@ final class AudioCapture {
             }
             self.reportInput()
             self.logRouteFormat("change \(reason.rawValue)")
+            if self.isPreviewing() && !self.running {
+                switch reason {
+                case .newDeviceAvailable, .oldDeviceUnavailable, .override:
+                    self.rebuildPreviewOnQueue()
+                default:
+                    break
+                }
+                return
+            }
             guard self.running else { return }
             switch reason {
-            case .newDeviceAvailable, .oldDeviceUnavailable, .override:
+            case .newDeviceAvailable, .oldDeviceUnavailable, .override,
+                 .categoryChange, .wakeFromSleep, .routeConfigurationChange,
+                 .noSuitableRouteForCategory:
                 #if DEBUG
                 self.log.info("route changed: \(String(describing: reason), privacy: .public)")
                 #endif
@@ -938,7 +1687,7 @@ final class AudioCapture {
             }
         }
         engine.stop()
-        engine.inputNode.removeTap(onBus: 0)
+        removeLiveCapture()
         detachSilence()
         engine.reset()
         do {
@@ -946,6 +1695,7 @@ final class AudioCapture {
             try configureSession()
             try installTap()
             try startEngine()
+            self.noteEngineStarted()
             failedRebuilds = 0
             reapplyBoost()
             reportInput()
@@ -961,7 +1711,9 @@ final class AudioCapture {
                 return
             }
             failedRebuilds = 0
+            mixLock.lock()
             running = false
+            mixLock.unlock()
             let message = error.localizedDescription
             DispatchQueue.main.async { [weak self] in
                 self?.onCaptureFailure?(message)
@@ -1011,6 +1763,161 @@ final class AudioCapture {
         mixLock.unlock()
         hardwareLeveler = false
         setMix(gain: gain, muted: muted)
+    }
+
+    private func isPreviewing() -> Bool {
+        mixLock.lock()
+        defer { mixLock.unlock() }
+        return previewing
+    }
+
+    private func startPreviewOnQueue() {
+        if running || isPreviewing() { return }
+        guard AVAudioApplication.shared.recordPermission == .granted else { return }
+        do {
+            try configureSession()
+            try installPreviewTap()
+            try engine.start()
+            mixLock.lock()
+            previewing = true
+            mixLock.unlock()
+            reportInput()
+        } catch {
+            stopPreviewOnQueue(deactivate: true)
+            #if DEBUG
+            log.error("preview did not start: \(error.localizedDescription, privacy: .public)")
+            #endif
+        }
+    }
+
+    private func stopPreviewOnQueue(deactivate: Bool) {
+        mixLock.lock()
+        previewing = false
+        mixLock.unlock()
+        if previewTap {
+            engine.inputNode.removeTap(onBus: 0)
+            previewTap = false
+        }
+        if !running {
+            engine.stop()
+            engine.reset()
+            converter = nil
+            targetFormat = nil
+        }
+        if deactivate && !running {
+            try? AVAudioSession.sharedInstance().setActive(false, options: [.notifyOthersOnDeactivation])
+            prepareRouteForReading()
+        }
+    }
+
+    private func rebuildPreviewOnQueue() {
+        guard isPreviewing(), !running else { return }
+        stopPreviewOnQueue(deactivate: false)
+        startPreviewOnQueue()
+    }
+
+    /// RMS of whatever format the hardware tap delivered, without encoding.
+    private func installPreviewTap() throws {
+        let input = engine.inputNode
+        try? input.setVoiceProcessingEnabled(false)
+        voiceProcessing = false
+        engine.prepare()
+        let hardware = input.inputFormat(forBus: 0)
+        guard hardware.sampleRate > 0, hardware.channelCount > 0 else {
+            throw CaptureError(message: "The microphone has no audio format yet.")
+        }
+        if previewTap {
+            input.removeTap(onBus: 0)
+            previewTap = false
+        }
+        let bufferSize = sliceFrames(format: hardware, unit: input.audioUnit)
+        input.installTap(onBus: 0, bufferSize: bufferSize, format: hardware) { [weak self] buffer, _ in
+            self?.notePreviewLevel(buffer)
+        }
+        previewTap = true
+        engine.prepare()
+    }
+
+    private func notePreviewLevel(_ buffer: AVAudioPCMBuffer) {
+        let frames = Int(buffer.frameLength)
+        guard frames > 0 else { return }
+        var energy: Float = 0
+        var counted = 0
+        var hot = 0
+        let channelCount = max(1, Int(buffer.format.channelCount))
+        func take(_ sample: Float) {
+            if abs(sample) >= 0.99 { hot += 1 }
+            energy += sample * sample
+            counted += 1
+        }
+        if let data = buffer.floatChannelData {
+            for channel in 0..<channelCount {
+                let samples = data[channel]
+                for index in 0..<frames { take(samples[index]) }
+            }
+        } else if let data = buffer.int16ChannelData {
+            for channel in 0..<channelCount {
+                let samples = data[channel]
+                for index in 0..<frames { take(Float(samples[index]) / 32768) }
+            }
+        } else if let data = buffer.int32ChannelData {
+            let scale = Float(1.0 / 2147483648.0)
+            for channel in 0..<channelCount {
+                let samples = data[channel]
+                for index in 0..<frames { take(Float(samples[index]) * scale) }
+            }
+        } else {
+            let list = UnsafeMutableAudioBufferListPointer(buffer.mutableAudioBufferList)
+            switch buffer.format.commonFormat {
+            case .pcmFormatFloat32:
+                for entry in list {
+                    guard let raw = entry.mData else { continue }
+                    let samples = raw.assumingMemoryBound(to: Float.self)
+                    let count = Int(entry.mDataByteSize) / MemoryLayout<Float>.size
+                    for index in 0..<count { take(samples[index]) }
+                }
+            case .pcmFormatInt16:
+                for entry in list {
+                    guard let raw = entry.mData else { continue }
+                    let samples = raw.assumingMemoryBound(to: Int16.self)
+                    let count = Int(entry.mDataByteSize) / MemoryLayout<Int16>.size
+                    for index in 0..<count { take(Float(samples[index]) / 32768) }
+                }
+            case .pcmFormatInt32:
+                let scale = Float(1.0 / 2147483648.0)
+                for entry in list {
+                    guard let raw = entry.mData else { continue }
+                    let samples = raw.assumingMemoryBound(to: Int32.self)
+                    let count = Int(entry.mDataByteSize) / MemoryLayout<Int32>.size
+                    for index in 0..<count { take(Float(samples[index]) * scale) }
+                }
+            default:
+                return
+            }
+        }
+        guard counted > 0 else { return }
+        mixLock.lock()
+        let active = previewing && !running
+        mixLock.unlock()
+        guard active else { return }
+        let rms = sqrt(energy / Float(counted))
+        let db = 20 * log10(max(rms, 1e-8))
+        let level = min(1, max(0, (db + 60) / 60))
+        let now = Date()
+        guard now.timeIntervalSince(lastLevelAt) >= 0.04 else { return }
+        lastLevelAt = now
+        let clipping = hot > 0
+        let clipChanged = clipping != clipShown
+        if clipChanged { clipShown = clipping }
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.mixLock.lock()
+            let still = self.previewing && !self.running
+            self.mixLock.unlock()
+            guard still else { return }
+            self.onLevel?(level)
+            if clipChanged { self.onClip?(clipping) }
+        }
     }
 
     private func ensureCategory() {

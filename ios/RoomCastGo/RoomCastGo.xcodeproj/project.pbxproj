@@ -164,6 +164,7 @@
 		F5C5A30EA860F6911B793619 /* bwexpander_32.c in Sources */ = {isa = PBXBuildFile; fileRef = AFA498F9EF9DFE6524E8164A /* bwexpander_32.c */; };
 		F65826C1DC82830BF9F15898 /* check_control_input.c in Sources */ = {isa = PBXBuildFile; fileRef = EC275CB0542126E9B7258202 /* check_control_input.c */; };
 		F7502915A7575CF749D23DE6 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = F1EF8C6D5F9FA02AEDD3B754 /* PrivacyInfo.xcprivacy */; };
+		C4E8A1B27D9056F3A0B1C2D3 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = D5F9B2C38E016704B1C2D3E4 /* PrivacyInfo.xcprivacy */; };
 		F7949A927C127112D57AA2C0 /* tables_pulses_per_block.c in Sources */ = {isa = PBXBuildFile; fileRef = 6F59CE70C64387B57C1D76CE /* tables_pulses_per_block.c */; };
 		F9C68521ECFA0F224A4B24DB /* process_gains_FLP.c in Sources */ = {isa = PBXBuildFile; fileRef = 34129E1407002F7796D2B9ED /* process_gains_FLP.c */; };
 		FDAE83CDB9BDDD534D87524F /* control_SNR.c in Sources */ = {isa = PBXBuildFile; fileRef = 469DC53E72379FC72ADC8E00 /* control_SNR.c */; };
@@ -362,6 +363,7 @@
 		EC275CB0542126E9B7258202 /* check_control_input.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = check_control_input.c; sourceTree = "<group>"; };
 		EFAE29F7FEA2E6105F37AD99 /* quant_bands.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = quant_bands.c; sourceTree = "<group>"; };
 		F1EF8C6D5F9FA02AEDD3B754 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
+		D5F9B2C38E016704B1C2D3E4 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
 		F8695D7C2E23AA440C2D76C9 /* NLSF_VQ_weights_laroia.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = NLSF_VQ_weights_laroia.c; sourceTree = "<group>"; };
 		FD741B3122D7B3F6AE4E65EC /* find_LPC_FLP.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = find_LPC_FLP.c; sourceTree = "<group>"; };
 		FEBF52F11074FF431B8EE1CA /* resampler.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = resampler.c; sourceTree = "<group>"; };
@@ -483,6 +485,7 @@
 			children = (
 				F8A31C06B4D2479E1A6C5D20 /* Assets.xcassets */,
 				2F564C105A8EC6D3FCBCAFE1 /* BroadcastLiveActivity.swift */,
+				D5F9B2C38E016704B1C2D3E4 /* PrivacyInfo.xcprivacy */,
 			);
 			path = RoomCastGoWidget;
 			sourceTree = "<group>";
@@ -732,6 +735,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				D2E74B19A8C3560F4B7E1A93 /* Assets.xcassets in Resources */,
+				C4E8A1B27D9056F3A0B1C2D3 /* PrivacyInfo.xcprivacy in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -958,7 +962,7 @@
 				CODE_SIGN_ENTITLEMENTS = RoomCastGo/RoomCastGo.entitlements;
 				CODE_SIGN_IDENTITY = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 4;
+				CURRENT_PROJECT_VERSION = 14;
 				DEBUG_INFORMATION_FORMAT = dwarf;
 				DEVELOPMENT_TEAM = 6G2V545X95;
 				ENABLE_TESTABILITY = YES;
@@ -986,7 +990,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.0.0;
+				MARKETING_VERSION = 1.0.3;
 				ONLY_ACTIVE_ARCH = YES;
 				OTHER_CFLAGS = (
 					"-DHAVE_CONFIG_H",
@@ -1015,7 +1019,7 @@
 				CODE_SIGN_ENTITLEMENTS = RoomCastGoWidget/RoomCastGoWidget.entitlements;
 				CODE_SIGN_IDENTITY = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 4;
+				CURRENT_PROJECT_VERSION = 14;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				DEVELOPMENT_TEAM = 6G2V545X95;
 				GENERATE_INFOPLIST_FILE = NO;
@@ -1026,7 +1030,7 @@
 					"@executable_path/Frameworks",
 					"@executable_path/../../Frameworks",
 				);
-				MARKETING_VERSION = 1.0.0;
+				MARKETING_VERSION = 1.0.3;
 				PRODUCT_BUNDLE_IDENTIFIER = channel.roomcast.go.widget;
 				PRODUCT_NAME = RoomCastGoWidget;
 				SDKROOT = iphoneos;
@@ -1107,7 +1111,7 @@
 				CODE_SIGN_ENTITLEMENTS = RoomCastGoWidget/RoomCastGoWidget.entitlements;
 				CODE_SIGN_IDENTITY = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 4;
+				CURRENT_PROJECT_VERSION = 14;
 				DEBUG_INFORMATION_FORMAT = dwarf;
 				DEVELOPMENT_TEAM = 6G2V545X95;
 				GENERATE_INFOPLIST_FILE = NO;
@@ -1118,7 +1122,7 @@
 					"@executable_path/Frameworks",
 					"@executable_path/../../Frameworks",
 				);
-				MARKETING_VERSION = 1.0.0;
+				MARKETING_VERSION = 1.0.3;
 				PRODUCT_BUNDLE_IDENTIFIER = channel.roomcast.go.widget;
 				PRODUCT_NAME = RoomCastGoWidget;
 				SDKROOT = iphoneos;
@@ -1207,7 +1211,7 @@
 				CODE_SIGN_ENTITLEMENTS = RoomCastGo/RoomCastGo.entitlements;
 				CODE_SIGN_IDENTITY = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 4;
+				CURRENT_PROJECT_VERSION = 14;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				DEVELOPMENT_TEAM = 6G2V545X95;
 				ENABLE_USER_SCRIPT_SANDBOXING = NO;
@@ -1233,7 +1237,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.0.0;
+				MARKETING_VERSION = 1.0.3;
 				OTHER_CFLAGS = (
 					"-DHAVE_CONFIG_H",
 					"-w",

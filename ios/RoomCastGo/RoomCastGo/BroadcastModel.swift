@@ -77,6 +77,12 @@ final class BroadcastModel: ObservableObject {
     @Published var networkNote = "Join a Wi-Fi network, or turn on Personal Hotspot."
     @Published var listeners = 0
     @Published var level: Float = 0
+    #if DEBUG
+    /// Latest capture timing line. Empty in Release.
+    @Published var captureDebug = ""
+    #endif
+    /// Microphone permission for the idle meter. The system prompt is not shown until the in-app explainer continues.
+    @Published var micAccess: AVAudioApplication.recordPermission = .undetermined
     @Published var clipping = false
     @Published var inputName = ""
     @Published var hardwareLabel = "Mono (iPhone mic)"
@@ -106,8 +112,8 @@ final class BroadcastModel: ObservableObject {
     @Published var wifiPrompt: WifiPrompt = .checking
     @Published var wifiReady = false
     @Published var wifiDown = false
-    /// Set when a free session is stopped at 40 minutes, so the paywall opens.
-    @Published var freeLimitHit = false
+    /// True while a free broadcast is already at its listener cap.
+    @Published var atListenerCap = false
     /// In-app explanation shown before the system permission dialog.
     @Published var permissionExplain: PermissionExplain?
     let store = ProStore()
@@ -188,14 +194,14 @@ final class BroadcastModel: ObservableObject {
     /// Set when NWPathMonitor reports a new Wi-Fi path. One SSID read consumes it.
     private var pathSSIDDirty = false
     private var acceptedWifi: WifiChoice?
-    private var limitTask: Task<Void, Never>?
-    private var stopNote: String?
     private var wifiAlertSent = false
     private var wifiDownTask: Task<Void, Never>?
     private var networkChangeTask: Task<Void, Never>?
     private var locationExplainDismissed = false
     private var locationPromptActive = false
     private var queuedPermission: PermissionExplain?
+    /// The idle meter asked for access. Continue should not also start a broadcast.
+    private var meterPermissionOnly = false
     private var sawAddress = false
     private var startedNetworkIP: String?
     private var startedNetworkSSID: String?
@@ -222,7 +228,7 @@ final class BroadcastModel: ObservableObject {
             }
         }
         store.onBecamePro = { [weak self] in
-            self?.cancelFreeLimit()
+            self?.syncListenerCap()
         }
         wifiNames.onAuthorizationChange = { [weak self] in
             self?.syncWifiPrompt()
@@ -232,7 +238,9 @@ final class BroadcastModel: ObservableObject {
 
     func appear() {
         UIDevice.current.isBatteryMonitoringEnabled = true
-        FreeUsage.sealAbandoned(now: Date())
+        // The rolling free-hour ledger is gone. Broadcast length is not limited.
+        UserDefaults.standard.removeObject(forKey: "broadcast.freeSpans")
+        UserDefaults.standard.removeObject(forKey: "broadcast.freeOpen")
         Task { await self.prepareAddress() }
         if phase == .idle {
             activity.endOrphans()
@@ -241,6 +249,8 @@ final class BroadcastModel: ObservableObject {
         bindInputWatch()
         capture.setStereoWiden(stereoWiden)
         capture.startMonitoringRoutes()
+        micAccess = AVAudioApplication.shared.recordPermission
+        syncPreview()
         observeUSBWhileIdle()
         guard monitor == nil else { return }
         let monitor = NWPathMonitor()
@@ -256,15 +266,47 @@ final class BroadcastModel: ObservableObject {
 
     func noteSceneActive(_ active: Bool) {
         foreground = active
+        if !active {
+            // The lock screen is not a stop. Preview is idle-only. A live
+            // engine stays up, and the session stays active so iOS keeps the
+            // process (and the broadcast) in the background.
+            capture.stopPreview()
+            if isOnAir {
+                capture.keepSessionActive()
+            }
+            if phase == .idle {
+                level = 0
+                clipping = false
+            }
+        }
         if active {
             capture.refreshRoute()
+            if isOnAir {
+                capture.resumeIfSilent()
+            }
+            micAccess = AVAudioApplication.shared.recordPermission
+            syncPreview()
             Task { await self.store.refreshEntitlement() }
-        }
-        if !active, let startedAt, isOnAir, !store.isPro {
-            FreeUsage.checkpoint(start: startedAt, now: Date())
         }
         guard active else { return }
         Task { await self.refreshAfterActive() }
+    }
+
+    /// Idle meter only. The system microphone dialog stays behind the explainer.
+    func explainMicrophoneForMeter() {
+        meterPermissionOnly = true
+        switch AVAudioApplication.shared.recordPermission {
+        case .granted:
+            micAccess = .granted
+            meterPermissionOnly = false
+            syncPreview()
+        case .denied:
+            offerPermission(.microphoneDenied)
+        case .undetermined:
+            offerPermission(.microphone)
+        @unknown default:
+            meterPermissionOnly = false
+        }
     }
 
     func setSessionName(_ raw: String) {
@@ -316,6 +358,9 @@ final class BroadcastModel: ObservableObject {
         if permissionExplain == .location {
             locationExplainDismissed = true
         }
+        if permissionExplain == .microphone || permissionExplain == .microphoneDenied {
+            meterPermissionOnly = false
+        }
         permissionExplain = nil
         promotePermission()
     }
@@ -340,7 +385,15 @@ final class BroadcastModel: ObservableObject {
         AVAudioApplication.requestRecordPermission { [weak self] granted in
             Task { @MainActor in
                 guard let self else { return }
-                if granted {
+                self.micAccess = granted ? .granted : .denied
+                if self.meterPermissionOnly {
+                    self.meterPermissionOnly = false
+                    if granted {
+                        self.syncPreview()
+                    } else {
+                        self.permissionExplain = .microphoneDenied
+                    }
+                } else if granted {
                     self.beginStart()
                 } else {
                     self.permissionExplain = .microphoneDenied
@@ -514,21 +567,14 @@ final class BroadcastModel: ObservableObject {
             failStart("Microphone access is unavailable.")
             return
         }
-        if !store.isPro {
-            let now = Date()
-            if FreeUsage.remaining(now: now, openStart: nil) <= 0 {
-                freeLimitHit = true
-                let mins = FreeUsage.minutesUntilAvailable(now: now)
-                status = "Free time available again in \(mins) min"
-                failed = false
-                return
-            }
-        }
         phase = .starting
         failed = false
-        freeLimitHit = false
+        atListenerCap = false
         dropCount = 0
         status = "Starting…"
+        capture.stopPreview()
+        level = 0
+        clipping = false
         switch AVAudioApplication.shared.recordPermission {
         case .granted:
             // Paint Starting… on this frame. The next turn does the slow work.
@@ -588,7 +634,8 @@ final class BroadcastModel: ObservableObject {
             iface: interfaceName,
             title: sessionName,
             host: ListenerHostName.current,
-            started: started
+            started: started,
+            listenerLimit: listenerLimit
         ) {
             capture.stop()
             await gate.stop()
@@ -639,10 +686,7 @@ final class BroadcastModel: ObservableObject {
         MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
         activity.start(activityState())
         offerNotificationsIfNeeded()
-        if !store.isPro {
-            FreeUsage.begin(now: started)
-        }
-        armFreeLimit()
+        await gate.setListenerLimit(listenerLimit)
         startPolling()
     }
 
@@ -684,8 +728,25 @@ final class BroadcastModel: ObservableObject {
     }
 
     private func bindInputWatch() {
+        capture.onLevel = { [weak self] level in
+            Task { @MainActor in
+                self?.noteLevel(level)
+            }
+        }
+        capture.onClip = { [weak self] on in
+            Task { @MainActor in self?.clipping = on }
+        }
+        #if DEBUG
+        capture.onCaptureDebug = { [weak self] line in
+            Task { @MainActor in self?.captureDebug = line }
+        }
+        #endif
         capture.onInput = { [weak self] name in
-            Task { @MainActor in self?.inputName = name }
+            Task { @MainActor in
+                guard let self else { return }
+                self.inputName = name
+                self.syncPreview()
+            }
         }
         capture.onHardware = { [weak self] label, channels in
             Task { @MainActor in
@@ -751,7 +812,6 @@ final class BroadcastModel: ObservableObject {
 
     private func beginStop() {
         guard phase == .live || phase == .reconnecting else { return }
-        cancelFreeLimit()
         let duration = startedAt.map { Date().timeIntervalSince($0) }
         phase = .stopping
         status = "Stopping…"
@@ -762,9 +822,6 @@ final class BroadcastModel: ObservableObject {
     }
 
     private func finishStop(duration: TimeInterval?) async {
-        if let startedAt, FreeUsage.hasOpenSession {
-            FreeUsage.close(start: startedAt, now: Date())
-        }
         startedAt = nil
         poll?.invalidate()
         poll = nil
@@ -774,6 +831,7 @@ final class BroadcastModel: ObservableObject {
         phase = .idle
         resetMeter()
         listeners = 0
+        atListenerCap = false
         cpuPercent = 0
         startedNetworkIP = nil
         startedNetworkSSID = nil
@@ -785,9 +843,7 @@ final class BroadcastModel: ObservableObject {
         failed = false
         muted = false
         cpuSampler.reset()
-        let note = stopNote
-        stopNote = nil
-        status = note ?? "Ready"
+        status = "Ready"
         wifiDownTask?.cancel()
         wifiDownTask = nil
         networkChangeTask?.cancel()
@@ -799,7 +855,9 @@ final class BroadcastModel: ObservableObject {
         clearRemote()
         capture.refreshRoute()
         syncWifiPrompt()
-        if let duration, note == nil {
+        micAccess = AVAudioApplication.shared.recordPermission
+        syncPreview()
+        if let duration {
             requestReviewIfEarned(duration: duration)
         }
     }
@@ -831,6 +889,7 @@ final class BroadcastModel: ObservableObject {
     private func pollTick() async {
         guard isOnAir else { return }
         listeners = await gate.listenerCount()
+        atListenerCap = await gate.atListenerCap()
         guard isOnAir else { return }
         sampleStats()
         await updateAddress()
@@ -840,8 +899,6 @@ final class BroadcastModel: ObservableObject {
         }
         updateNowPlaying()
         pushActivity(force: false)
-        noteFreeUse()
-        enforceFreeLimit()
     }
 
     private func prepareAddress() async {
@@ -855,6 +912,7 @@ final class BroadcastModel: ObservableObject {
         await updateAddress()
         guard isOnAir else { return }
         listeners = await gate.listenerCount()
+        atListenerCap = await gate.atListenerCap()
         sampleStats()
         if !ip.isEmpty, ip != boundIP {
             scheduleRebind()
@@ -961,7 +1019,8 @@ final class BroadcastModel: ObservableObject {
                 iface: interfaceName,
                 title: sessionName,
                 host: ListenerHostName.current,
-                started: startedAt ?? Date()
+                started: startedAt ?? Date(),
+                listenerLimit: listenerLimit
             ) {
                 await gate.stop()
                 guard generation == rebindGeneration, phase == .reconnecting else { return }
@@ -1258,30 +1317,34 @@ final class BroadcastModel: ObservableObject {
         }
     }
 
-    private func cancelFreeLimit() {
-        limitTask?.cancel()
-        limitTask = nil
+    /// Shows the idle meter once microphone access is already granted.
+    /// Does not start it during a broadcast, and does not ask for permission.
+    private func syncPreview() {
+        guard phase == .idle else { return }
+        if foreground && micAccess == .granted {
+            capture.startPreview()
+        } else {
+            capture.stopPreview()
+            level = 0
+            clipping = false
+        }
     }
 
-    private func noteFreeUse() {
-        guard !store.isPro, isOnAir, let startedAt else { return }
-        FreeUsage.checkpoint(start: startedAt, now: Date())
+    /// 0 is unlimited. The server refuses the next listener once a free
+    /// broadcast already holds `BroadcastLimits.freeListeners` sessions.
+    private var listenerLimit: Int {
+        store.isPro ? 0 : BroadcastLimits.freeListeners
     }
 
-    private func armFreeLimit() {
-        cancelFreeLimit()
-        enforceFreeLimit()
-    }
-
-    private func enforceFreeLimit() {
-        guard isOnAir, !store.isPro, let startedAt else { return }
-        guard FreeUsage.used(now: Date(), openStart: startedAt) >= BroadcastLimits.freeSeconds - 0.5 else { return }
-        guard !freeLimitHit else { return }
-        FreeUsage.close(start: startedAt, now: Date())
-        freeLimitHit = true
-        let mins = FreeUsage.minutesUntilAvailable(now: Date())
-        stopNote = "Free time available again in \(mins) min. Upgrade to Pro for unlimited time."
-        beginStop()
+    /// Pushes the current cap to a running server. A listener already in
+    /// the room stays when the cap drops.
+    func syncListenerCap() {
+        let limit = listenerLimit
+        guard isOnAir else { return }
+        Task {
+            await gate.setListenerLimit(limit)
+            atListenerCap = await gate.atListenerCap()
+        }
     }
 
     private func sampleStats() {

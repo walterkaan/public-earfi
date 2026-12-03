@@ -20,9 +20,17 @@ import (
 
 const opusFrame = 20 * time.Millisecond
 
+const (
+	// freeListenerCap is how many listeners a free broadcast accepts at once.
+	// Keep it equal to BroadcastLimits.freeListeners in ProStore.swift.
+	// A limit of 0 means unlimited, which is what Pro passes.
+	freeListenerCap = 3
+)
+
 var (
-	errStopped   = errors.New("the broadcast has stopped")
-	errNoSession = errors.New("that listener is gone")
+	errStopped       = errors.New("the broadcast has stopped")
+	errNoSession     = errors.New("that listener is gone")
+	errBroadcastFull = errors.New("This broadcast is full.")
 )
 
 type session struct {
@@ -31,16 +39,17 @@ type session struct {
 }
 
 type server struct {
-	mu       sync.Mutex
-	track    *webrtc.TrackLocalStaticSample
-	api      *webrtc.API
-	sessions map[string]*session
-	title    string
-	host     string
-	started  int64
-	closed   bool
-	cancel   context.CancelFunc
-	ctx      context.Context
+	mu           sync.Mutex
+	track        *webrtc.TrackLocalStaticSample
+	api          *webrtc.API
+	sessions     map[string]*session
+	title        string
+	host         string
+	started      int64
+	maxListeners int
+	closed       bool
+	cancel       context.CancelFunc
+	ctx          context.Context
 
 	httpServer  *http.Server
 	listener    net.Listener
@@ -48,7 +57,7 @@ type server struct {
 	tcpListener *net.TCPListener
 }
 
-func newServer(httpPort, icePort int, ip, iface, title, host string, started int64) (*server, error) {
+func newServer(httpPort, icePort int, ip, iface, title, host string, started int64, maxListeners int) (*server, error) {
 	parsed := net.ParseIP(ip).To4()
 	if parsed == nil {
 		return nil, errors.New("the broadcast address is not an IPv4 address")
@@ -113,16 +122,17 @@ func newServer(httpPort, icePort int, ip, iface, title, host string, started int
 
 	ctx, cancel := context.WithCancel(context.Background())
 	s := &server{
-		track:       track,
-		api:         webrtc.NewAPI(webrtc.WithSettingEngine(setting)),
-		sessions:    map[string]*session{},
-		title:       title,
-		host:        host,
-		started:     started,
-		cancel:      cancel,
-		ctx:         ctx,
-		udpConn:     udpConn,
-		tcpListener: tcpListener,
+		track:        track,
+		api:          webrtc.NewAPI(webrtc.WithSettingEngine(setting)),
+		sessions:     map[string]*session{},
+		title:        title,
+		host:         host,
+		started:      started,
+		maxListeners: normalizeListenerLimit(maxListeners),
+		cancel:       cancel,
+		ctx:          ctx,
+		udpConn:      udpConn,
+		tcpListener:  tcpListener,
 	}
 
 	ln, err := net.Listen("tcp4", net.JoinHostPort(parsed.String(), fmt.Sprintf("%d", httpPort)))
@@ -207,6 +217,9 @@ func (s *server) publish(packet []byte) {
 	buf := make([]byte, len(packet))
 	copy(buf, packet)
 	// Packetized once. Each bound peer then encrypts its own SRTP copy.
+	// Sent as soon as the capture path encodes it. A wall-clock pacer here
+	// drifted from the microphone clock: the listener heard a gap, then the
+	// queued frames at a faster tempo.
 	_ = s.track.WriteSample(media.Sample{Data: buf, Duration: opusFrame})
 }
 
@@ -220,6 +233,32 @@ func (s *server) listenerCount() int {
 		}
 	}
 	return n
+}
+
+func (s *server) setListenerLimit(limit int) {
+	s.mu.Lock()
+	s.maxListeners = normalizeListenerLimit(limit)
+	s.mu.Unlock()
+}
+
+func (s *server) atListenerCap() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.overCapLocked()
+}
+
+// overCapLocked is true when another joining listener would be turned away.
+// The caller holds s.mu. A reserved session counts, so a phone that has
+// offered but not finished connecting still holds its place.
+func (s *server) overCapLocked() bool {
+	return s.maxListeners > 0 && len(s.sessions) >= s.maxListeners
+}
+
+func normalizeListenerLimit(limit int) int {
+	if limit < 0 {
+		return 0
+	}
+	return limit
 }
 
 func (s *server) stop() {
@@ -260,6 +299,10 @@ func (s *server) acceptOffer(offerSDP string) (string, string, error) {
 		s.mu.Unlock()
 		return "", "", errStopped
 	}
+	if s.overCapLocked() {
+		s.mu.Unlock()
+		return "", "", errBroadcastFull
+	}
 	s.mu.Unlock()
 
 	pc, err := s.api.NewPeerConnection(webrtc.Configuration{})
@@ -281,6 +324,11 @@ func (s *server) acceptOffer(offerSDP string) (string, string, error) {
 		s.mu.Unlock()
 		_ = pc.Close()
 		return "", "", errStopped
+	}
+	if s.overCapLocked() {
+		s.mu.Unlock()
+		_ = pc.Close()
+		return "", "", errBroadcastFull
 	}
 	s.sessions[id] = sess
 	s.mu.Unlock()
