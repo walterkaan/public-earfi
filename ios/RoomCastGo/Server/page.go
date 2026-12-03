@@ -223,6 +223,7 @@ document.body.appendChild(debugBox);
 }
 function statText(v){return v==null?"-":String(v);}
 function showStats(){
+if(audioReceiver)armReceiver(audioReceiver);
 if(!(statsOn||debugOn)||!audioReceiver||typeof audioReceiver.getStats!=="function")return;
 ensureDebug();
 audioReceiver.getStats().then(function(report){
@@ -242,7 +243,9 @@ line="packetsLost "+statText(stat.packetsLost)+"\n"
 +"removedSamplesForAcceleration "+statText(stat.removedSamplesForAcceleration);
 }
 });
-if(debugBox)debugBox.textContent=line;
+if(debugBox)debugBox.textContent=line
++"\njitterBufferTarget "+statText(audioReceiver.jitterBufferTarget)
++"\nplayoutDelayHint "+statText(audioReceiver.playoutDelayHint);
 }).catch(function(){});
 }
 setInterval(showStats,1000);

@@ -3,6 +3,24 @@ import AudioToolbox
 import Foundation
 import os
 
+/// One render-callback slice. Filled on the realtime thread, read on the capture queue.
+private struct CaptureStamp {
+    var entered: UInt64 = 0
+    var spent: UInt64 = 0
+    var sinceReturn: UInt64 = 0
+    var host: UInt64 = 0
+    var sample: Double = 0
+    var frames: Int = 0
+}
+
+/// os_unfair_lock for the render thread. NSLock can park that thread behind the encoder.
+private final class UnfairLock {
+    private var unfair = os_unfair_lock()
+
+    func lock() { os_unfair_lock_lock(&unfair) }
+    func unlock() { os_unfair_lock_unlock(&unfair) }
+}
+
 /// Microphone to 20 ms Opus packets. The system picks the input: built-in mic,
 /// wired headset, USB-C, or a Bluetooth headset in call mode.
 final class AudioCapture {
@@ -77,13 +95,17 @@ final class AudioCapture {
     private var silenceNode: AVAudioSourceNode?
     private var levelerGain: Float = 1
     private var levelerWasOn = false
-    /// Every session and engine mutation. Never the main thread.
+    /// Every session and engine mutation. Never the main thread, and never the
+    /// realtime render thread. Capture slices are copied there and encoded here.
     private static let queueKey = DispatchSpecificKey<UInt8>()
     private let audioQueue: DispatchQueue = {
-        let queue = DispatchQueue(label: "channel.roomcast.go.audio", qos: .userInitiated)
+        let queue = DispatchQueue(label: "channel.roomcast.go.audio", qos: .userInteractive)
         queue.setSpecific(key: AudioCapture.queueKey, value: 1)
         return queue
     }()
+    /// Encode, convert, and the drift measurement. Separate from `audioQueue`
+    /// so a route rebuild can wait for the in-flight slice without deadlocking.
+    private let captureQueue = DispatchQueue(label: "channel.roomcast.go.capture", qos: .userInteractive)
     private var pendingRebuild: DispatchWorkItem?
     private var rebuilding = false
     private var rebuildAgain = false
@@ -96,9 +118,38 @@ final class AudioCapture {
     private var convertOut: AVAudioPCMBuffer?
     /// Render-callback capture. The installTap path coalesces a 20 ms IO cycle into 100 ms.
     private var sinkNode: AVAudioSinkNode?
-    private var renderIn: AVAudioPCMBuffer?
+    private var captureSlots: [AVAudioPCMBuffer] = []
+    private var slotStamps: [CaptureStamp] = []
+    private var slotWrite = 0
+    private var slotRead = 0
+    private var slotFilled = 0
+    private var slotOverruns = 0
+    private let slotLock = UnfairLock()
+    private var captureWake = DispatchSemaphore(value: 0)
+    private var captureQuiesced = DispatchSemaphore(value: 0)
+    private var captureWorkerOn = false
+    /// Realtime thread only. mach time when the previous callback returned.
+    private var lastCallbackReturn: UInt64 = 0
     private var legacyTap = false
     private var captureIsSink = false
+    /// Input frames advanced per output frame. Below 1 stretches a slow device
+    /// so the listener still receives 50 Opus frames per wall-clock second.
+    private var lockStep = 1.0
+    private var lockRate = 48_000.0
+    private var lockPhase: Float = 1
+    private var lockPrevL: Float = 0
+    private var lockPrevR: Float = 0
+    private var clockHave = false
+    private var clockOrigin: UInt64 = 0
+    private var clockFrames = 0
+    private var clockHostOrigin: UInt64 = 0
+    private var clockSampleOrigin = 0.0
+    private var clockLast: UInt64 = 0
+    private var clockPpm = 0.0
+    private var clockHostPpm = 0.0
+    private var clockLateMs = 0.0
+    private var clockCostUs = 0.0
+    private var timebase = mach_timebase_info_data_t(numer: 0, denom: 0)
     private let paceQueue = DispatchQueue(label: "channel.roomcast.go.pace")
     private let paceLock = NSLock()
     private var outbound: [Data] = []
@@ -121,8 +172,16 @@ final class AudioCapture {
     private var dbgOpus = 0
     private var dbgMaxQueue = 0
     private var dbgHaveStamp = false
-    private var dbgLastStamp = Date()
+    private var dbgLastMach: UInt64 = 0
+    private var dbgLastHost: UInt64 = 0
     private var dbgWall = 0.0
+    private var dbgHostWall = 0.0
+    private var dbgHostSpans = 0
+    private var dbgCostSum = 0.0
+    private var dbgIdleSum = 0.0
+    private var dbgIdleSpans = 0
+    private var dbgLateSum = 0.0
+    private var dbgLateSpans = 0
     private var dbgDiscardBase = 0
     private var dbgSessionHz = 0.0
     private var dbgIO = 0.0
@@ -225,7 +284,7 @@ final class AudioCapture {
     }
 
     /// Volume boost and mute. Line inputs are not levelled: unity is 0 dB.
-    /// Call from the main thread; the values are read on the tap thread.
+    /// Call from the main thread; the values are read on the capture queue.
     func setMix(gain: Float, muted: Bool) {
         let clamped: Float = musicActive ? min(2, max(0, gain)) : min(3, max(0.5, gain))
         let wantLeveler = !musicActive && voiceProcessing && clamped > 1.001
@@ -272,6 +331,7 @@ final class AudioCapture {
                 #endif
                 removeLiveCapture()
                 try installLegacyTap()
+                startCaptureWorker()
                 try startEngine()
             }
             reapplyBoost()
@@ -337,8 +397,8 @@ final class AudioCapture {
             NotificationCenter.default.removeObserver(observer)
         }
         observers.removeAll()
-        removeLiveCapture()
         engine.stop()
+        removeLiveCapture()
         detachSilence()
         voiceProcessing = false
         hardwareLeveler = false
@@ -355,10 +415,17 @@ final class AudioCapture {
         musicActive = musicPreferred && line
         // Line cards clip if the voice processor or AGC is left on. Measurement
         // mode leaves the samples alone. The built-in mic keeps .default.
+        // Hands-free Bluetooth forces an 8/16 kHz voice clock and will resample
+        // a 48 kHz USB input onto it. Measurement mode on a line input leaves
+        // that clock out. A Bluetooth mic still gets it when the input is not USB.
+        var options: AVAudioSession.CategoryOptions = [.defaultToSpeaker, .allowBluetoothA2DP]
+        if !line {
+            options.insert(.allowBluetoothHFP)
+        }
         try session.setCategory(
             .playAndRecord,
             mode: line ? .measurement : .default,
-            options: [.allowBluetoothHFP, .allowBluetoothA2DP, .defaultToSpeaker]
+            options: options
         )
         try session.setPreferredSampleRate(48_000)
         try session.setPreferredIOBufferDuration(0.02)
@@ -441,6 +508,8 @@ final class AudioCapture {
         pullScratch = AVAudioPCMBuffer(pcmFormat: hardware, frameCapacity: 16_384)
         convertOut = AVAudioPCMBuffer(pcmFormat: target, frameCapacity: 16_384)
         pending.removeAll(keepingCapacity: true)
+        // Drops the previous render source before installing another. The engine
+        // is stopped first so the realtime thread is not inside the copy.
         removeLiveCapture()
         let rendered = input.outputFormat(forBus: 0)
         if rendered.sampleRate > 0, rendered.channelCount > 0, attachSink(input: input, format: rendered) {
@@ -452,6 +521,7 @@ final class AudioCapture {
                     if voiceProcessing {
                         engine.mainMixerNode.outputVolume = 0
                     }
+                    startCaptureWorker()
                     return
                 }
                 retarget.primeMethod = .none
@@ -470,6 +540,7 @@ final class AudioCapture {
         if voiceProcessing {
             engine.mainMixerNode.outputVolume = 0
         }
+        startCaptureWorker()
     }
 
     /// The built-in mic's voice-processing unit renders an output bus for the
@@ -541,11 +612,14 @@ final class AudioCapture {
 
     /// Pulls the input at the audio unit's own slice. `installTap` ignores the
     /// requested size and delivers 100 ms even when the session IO buffer is 20 ms.
+    /// The block only copies. Opus runs on `captureQueue`, because encoding here
+    /// held the render thread past the 20 ms slice and the next pull arrived late.
     private func attachSink(input: AVAudioInputNode, format: AVAudioFormat) -> Bool {
-        guard let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 16_384) else { return false }
-        renderIn = buffer
-        let sink = AVAudioSinkNode { [weak self] _, frameCount, audioBufferList -> OSStatus in
-            self?.ingestSink(frameCount: frameCount, list: audioBufferList)
+        captureSlots = (0..<8).compactMap { _ in AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 8_192) }
+        guard captureSlots.count == 8 else { return false }
+        slotStamps = Array(repeating: CaptureStamp(), count: captureSlots.count)
+        let sink = AVAudioSinkNode { [weak self] time, frameCount, audioBufferList -> OSStatus in
+            self?.ingestSink(frameCount: frameCount, list: audioBufferList, time: time)
             return noErr
         }
         engine.attach(sink)
@@ -554,19 +628,41 @@ final class AudioCapture {
         return true
     }
 
-    private func ingestSink(frameCount: AVAudioFrameCount, list: UnsafePointer<AudioBufferList>) {
-        guard frameCount > 0, let dst = renderIn, dst.frameCapacity >= frameCount else { return }
+    private func ingestSink(frameCount: AVAudioFrameCount, list: UnsafePointer<AudioBufferList>, time: UnsafePointer<AudioTimeStamp>) {
+        guard frameCount > 0 else { return }
+        let entered = mach_absolute_time()
+        let sinceReturn = lastCallbackReturn == 0 ? 0 : entered &- lastCallbackReturn
+        let (host, sample) = captureTimes(time.pointee.mFlags, host: time.pointee.mHostTime, sample: time.pointee.mSampleTime)
+        guard let (index, dst) = beginSlot() else {
+            lastCallbackReturn = mach_absolute_time()
+            return
+        }
         let src = UnsafeMutableAudioBufferListPointer(UnsafeMutablePointer(mutating: list))
         let out = UnsafeMutableAudioBufferListPointer(dst.mutableAudioBufferList)
+        let bytesPerFrame = max(1, Int(dst.format.streamDescription.pointee.mBytesPerFrame))
+        let cap = Int(frameCount) * bytesPerFrame
         let buffers = min(src.count, out.count)
-        for index in 0..<buffers {
-            guard let from = src[index].mData, let to = out[index].mData else { continue }
-            let bytes = Int(src[index].mDataByteSize)
+        for bufferIndex in 0..<buffers {
+            guard let from = src[bufferIndex].mData, let to = out[bufferIndex].mData else { continue }
+            var bytes = Int(src[bufferIndex].mDataByteSize)
+            if bytes == 0 { bytes = cap }
+            bytes = min(bytes, cap)
+            let dstCap = Int(out[bufferIndex].mDataByteSize)
+            if dstCap > 0 { bytes = min(bytes, dstCap) }
             guard bytes > 0 else { continue }
             memcpy(to, from, bytes)
         }
         dst.frameLength = frameCount
-        consume(dst)
+        let spent = mach_absolute_time() &- entered
+        commitSlot(index, stamp: CaptureStamp(
+            entered: entered,
+            spent: spent,
+            sinceReturn: sinceReturn,
+            host: host,
+            sample: sample,
+            frames: Int(frameCount)
+        ))
+        lastCallbackReturn = mach_absolute_time()
     }
 
     private func installLegacyTap() throws {
@@ -584,9 +680,32 @@ final class AudioCapture {
             converter = retarget
             pullScratch = AVAudioPCMBuffer(pcmFormat: hardware, frameCapacity: 16_384)
         }
+        if captureSlots.isEmpty {
+            captureSlots = (0..<8).compactMap { _ in AVAudioPCMBuffer(pcmFormat: hardware, frameCapacity: 8_192) }
+            slotStamps = Array(repeating: CaptureStamp(), count: captureSlots.count)
+        }
         let bufferSize = sliceFrames(format: hardware, unit: input.audioUnit)
-        input.installTap(onBus: 0, bufferSize: bufferSize, format: hardware) { [weak self] buffer, _ in
-            self?.consume(buffer)
+        input.installTap(onBus: 0, bufferSize: bufferSize, format: hardware) { [weak self] buffer, time in
+            guard let self, buffer.frameLength > 0 else { return }
+            let entered = mach_absolute_time()
+            let sinceReturn = self.lastCallbackReturn == 0 ? 0 : entered &- self.lastCallbackReturn
+            let host = time.isHostTimeValid ? time.hostTime : 0
+            let sample = time.isSampleTimeValid ? Double(time.sampleTime) : 0
+            guard let (index, dst) = self.beginSlot() else {
+                self.lastCallbackReturn = mach_absolute_time()
+                return
+            }
+            self.copyBuffer(buffer, into: dst)
+            let spent = mach_absolute_time() &- entered
+            self.commitSlot(index, stamp: CaptureStamp(
+                entered: entered,
+                spent: spent,
+                sinceReturn: sinceReturn,
+                host: host,
+                sample: sample,
+                frames: Int(buffer.frameLength)
+            ))
+            self.lastCallbackReturn = mach_absolute_time()
         }
         legacyTap = true
         captureIsSink = false
@@ -597,6 +716,10 @@ final class AudioCapture {
     }
 
     private func removeLiveCapture() {
+        if engine.isRunning {
+            engine.stop()
+        }
+        stopCaptureWorker()
         if legacyTap {
             engine.inputNode.removeTap(onBus: 0)
             legacyTap = false
@@ -608,8 +731,193 @@ final class AudioCapture {
             }
             self.sinkNode = nil
         }
-        renderIn = nil
+        slotLock.lock()
+        captureSlots = []
+        slotStamps = []
+        slotWrite = 0
+        slotRead = 0
+        slotFilled = 0
+        slotOverruns = 0
+        slotLock.unlock()
         captureIsSink = false
+        lastCallbackReturn = 0
+        lockStep = 1
+        lockRate = 48_000
+        lockPhase = 1
+        lockPrevL = 0
+        lockPrevR = 0
+        clockHave = false
+        #if DEBUG
+        dbgHaveStamp = false
+        #endif
+    }
+
+    /// A slot the realtime thread may fill. The buffer reference is taken under
+    /// the lock so the slot array is not touched from two threads. The worker
+    /// does not read this slot until `commitSlot` publishes it.
+    private func beginSlot() -> (Int, AVAudioPCMBuffer)? {
+        slotLock.lock()
+        defer { slotLock.unlock() }
+        guard captureWorkerOn, !captureSlots.isEmpty else { return nil }
+        if slotFilled >= captureSlots.count {
+            slotOverruns += 1
+            return nil
+        }
+        return (slotWrite, captureSlots[slotWrite])
+    }
+
+    private func commitSlot(_ index: Int, stamp: CaptureStamp) {
+        slotLock.lock()
+        if captureSlots.isEmpty || index >= slotStamps.count {
+            slotLock.unlock()
+            return
+        }
+        slotStamps[index] = stamp
+        slotWrite = (index + 1) % captureSlots.count
+        slotFilled += 1
+        slotLock.unlock()
+        captureWake.signal()
+    }
+
+    private func startCaptureWorker() {
+        slotLock.lock()
+        if captureWorkerOn {
+            slotLock.unlock()
+            return
+        }
+        captureWake = DispatchSemaphore(value: 0)
+        captureQuiesced = DispatchSemaphore(value: 0)
+        captureWorkerOn = true
+        slotLock.unlock()
+        captureQueue.async { [weak self] in
+            self?.captureWorker()
+        }
+    }
+
+    /// Blocks until the worker has left `consume`. Call only from `audioQueue`,
+    /// and only after the render callback has stopped.
+    private func stopCaptureWorker() {
+        slotLock.lock()
+        let running = captureWorkerOn
+        captureWorkerOn = false
+        slotLock.unlock()
+        guard running else { return }
+        captureWake.signal()
+        captureQuiesced.wait()
+    }
+
+    private func captureWorker() {
+        while true {
+            captureWake.wait()
+            slotLock.lock()
+            if !captureWorkerOn {
+                slotLock.unlock()
+                captureQuiesced.signal()
+                return
+            }
+            if slotFilled == 0 || captureSlots.isEmpty {
+                slotLock.unlock()
+                continue
+            }
+            let index = slotRead
+            let buffer = captureSlots[index]
+            let stamp = index < slotStamps.count ? slotStamps[index] : CaptureStamp()
+            slotLock.unlock()
+            observeClock(stamp)
+            consume(buffer, stamp: stamp)
+            slotLock.lock()
+            if !captureSlots.isEmpty {
+                slotRead = (slotRead + 1) % captureSlots.count
+                if slotFilled > 0 { slotFilled -= 1 }
+            }
+            slotLock.unlock()
+        }
+    }
+
+    private func copyBuffer(_ buffer: AVAudioPCMBuffer, into dst: AVAudioPCMBuffer) {
+        let src = UnsafeMutableAudioBufferListPointer(buffer.mutableAudioBufferList)
+        let out = UnsafeMutableAudioBufferListPointer(dst.mutableAudioBufferList)
+        let bytesPerFrame = max(1, Int(dst.format.streamDescription.pointee.mBytesPerFrame))
+        let cap = Int(min(buffer.frameLength, dst.frameCapacity)) * bytesPerFrame
+        let buffers = min(src.count, out.count)
+        for index in 0..<buffers {
+            guard let from = src[index].mData, let to = out[index].mData else { continue }
+            let bytes = min(Int(src[index].mDataByteSize), cap)
+            guard bytes > 0 else { continue }
+            memcpy(to, from, bytes)
+        }
+        dst.frameLength = min(buffer.frameLength, dst.frameCapacity)
+    }
+
+    /// `mFlags` is `AudioTimeStampFlags` in the Swift overlay and `UInt32` in the C struct.
+    /// Both overloads exist so either import compiles.
+    private func captureTimes(_ flags: AudioTimeStampFlags, host: UInt64, sample: Double) -> (UInt64, Double) {
+        (
+            flags.contains(.hostTimeValid) ? host : 0,
+            flags.contains(.sampleTimeValid) ? sample : 0
+        )
+    }
+
+    private func captureTimes(_ flags: UInt32, host: UInt64, sample: Double) -> (UInt64, Double) {
+        captureTimes(AudioTimeStampFlags(rawValue: flags), host: host, sample: sample)
+    }
+
+    private func machSeconds(_ ticks: UInt64) -> Double {
+        if timebase.denom == 0 { mach_timebase_info(&timebase) }
+        return Double(ticks) * Double(timebase.numer) / Double(timebase.denom) / 1_000_000_000
+    }
+
+    /// `ppm` is samples against mach time at callback entry (arrival, including a
+    /// late render thread). `hostppm` is the same samples against `mHostTime`
+    /// (the HAL clock). A late callback makes ppm negative while hostppm stays
+    /// near zero. A slow device clock moves both. The resampler follows arrival
+    /// rate either way, and ignores gaps outside 8–40 ms so a stall does not
+    /// yank the ratio.
+    private func observeClock(_ stamp: CaptureStamp) {
+        let now = stamp.entered
+        if !clockHave {
+            clockHave = true
+            clockOrigin = now
+            clockFrames = 0
+            clockHostOrigin = stamp.host
+            clockSampleOrigin = stamp.sample
+            clockLast = now
+            return
+        }
+        clockFrames += stamp.frames
+        let wall = machSeconds(now &- clockOrigin)
+        if wall >= 10, clockFrames > 0 {
+            let hz = Double(clockFrames) / wall
+            clockPpm = (hz - 48_000) / 48_000 * 1_000_000
+            if stamp.host > clockHostOrigin, stamp.sample > clockSampleOrigin {
+                let hostWall = machSeconds(stamp.host &- clockHostOrigin)
+                let produced = stamp.sample - clockSampleOrigin
+                if hostWall > 1, produced > 0 {
+                    clockHostPpm = (produced / hostWall - 48_000) / 48_000 * 1_000_000
+                }
+            }
+            clockOrigin = now
+            clockFrames = 0
+            clockHostOrigin = stamp.host
+            clockSampleOrigin = stamp.sample
+        }
+        let gap = machSeconds(now &- clockLast)
+        clockLast = now
+        if gap > 0.008, gap < 0.04, stamp.frames > 0 {
+            let instant = Double(stamp.frames) / gap
+            let alpha = 1 - exp(-gap / 3)
+            lockRate += (instant - lockRate) * alpha
+            let target = min(1.08, max(0.92, lockRate / 48_000))
+            lockStep += (target - lockStep) * 0.02
+        }
+        if stamp.host > 0, now >= stamp.host {
+            let late = machSeconds(now &- stamp.host) * 1000
+            clockLateMs += (late - clockLateMs) * 0.05
+        }
+        if stamp.spent > 0 {
+            let cost = machSeconds(stamp.spent) * 1_000_000
+            clockCostUs += (cost - clockCostUs) * 0.05
+        }
     }
 
     /// About 20 ms, one Opus frame. Asking for `ioBufferDuration` made a USB
@@ -636,8 +944,11 @@ final class AudioCapture {
         return frames
     }
 
-    private func consume(_ buffer: AVAudioPCMBuffer) {
-        guard running, let converter, let targetFormat else { return }
+    private func consume(_ buffer: AVAudioPCMBuffer, stamp: CaptureStamp) {
+        mixLock.lock()
+        let live = running
+        mixLock.unlock()
+        guard live, let converter, let targetFormat else { return }
         let incoming = Int(buffer.frameLength)
         guard incoming > 0 else { return }
         framesIn += incoming
@@ -698,7 +1009,7 @@ final class AudioCapture {
             framesDiscarded += Int(buffer.frameLength - offset)
         }
         #if DEBUG
-        noteCaptureTick(frames: incoming, rate: buffer.format.sampleRate)
+        noteCaptureTick(frames: incoming, rate: buffer.format.sampleRate, stamp: stamp)
         #endif
         maybeLogStats()
     }
@@ -742,11 +1053,28 @@ final class AudioCapture {
         return true
     }
 
+    /// One input frame in, zero or more output frames out. `step` is input frames
+    /// per output frame, so a slow device (step < 1) is stretched smoothly.
+    private func feed(_ left: Float, _ right: Float, step: Float, emit: (Float, Float) -> Void) {
+        let safe = max(step, 0.05)
+        while lockPhase < 1 {
+            emit(
+                lockPrevL + (left - lockPrevL) * lockPhase,
+                lockPrevR + (right - lockPrevR) * lockPhase
+            )
+            lockPhase += safe
+        }
+        lockPhase -= 1
+        lockPrevL = left
+        lockPrevR = right
+    }
+
     private func appendConverted(_ output: AVAudioPCMBuffer) {
         guard let src = output.floatChannelData else { return }
         let count = Int(output.frameLength)
         let srcCh = Int(output.format.channelCount)
         guard count > 0, srcCh > 0 else { return }
+        let step = Float(lockStep)
         let frameCount = OpusEncoderBox.frameSamples
         if channels >= 2 {
             let leftCount = max(1, (srcCh + 1) / 2)
@@ -763,8 +1091,10 @@ final class AudioCapture {
                     for channel in leftCount..<srcCh { right += src[channel][index] }
                     right /= Float(max(1, rightCount))
                 }
-                pending.append(left)
-                pending.append(right)
+                feed(left, right, step: step) { outL, outR in
+                    pending.append(outL)
+                    pending.append(outR)
+                }
             }
             if pending.count > 96_000 {
                 let overflow = pending.count - 96_000
@@ -784,7 +1114,10 @@ final class AudioCapture {
             for index in 0..<count {
                 var sum: Float = 0
                 for channel in 0..<srcCh { sum += src[channel][index] }
-                pending.append(sum * scale)
+                let mixed = sum * scale
+                feed(mixed, mixed, step: step) { outL, _ in
+                    pending.append(outL)
+                }
             }
             if pending.count > 48_000 {
                 let overflow = pending.count - 48_000
@@ -958,16 +1291,28 @@ final class AudioCapture {
     /// Rates use the gaps between callbacks. Counting the callback that opens
     /// the window as well as the one that closes it turned a steady 10 Hz of
     /// 100 ms buffers into a reported 10.5 Hz and 52.5 Opus frames per second.
-    private func noteCaptureTick(frames: Int, rate: Double) {
-        let now = Date()
-        if !dbgHaveStamp {
+    /// `wall` is mach time between callback entries. `host` is `mHostTime` between
+    /// the same entries. wall > host means the callback was delivered late.
+    /// host > 20 ms with wall ≈ host means the HAL clock itself is slow.
+    /// `cost` is how long our copy held the render thread. `ppm` / `hostppm`
+    /// are the last completed 10 s window (0 until the first one finishes).
+    private func noteCaptureTick(frames: Int, rate: Double, stamp: CaptureStamp) {
+        if !dbgHaveStamp || dbgLastMach == 0 {
             dbgHaveStamp = true
-            dbgLastStamp = now
+            dbgLastMach = stamp.entered
+            dbgLastHost = stamp.host
             dbgMinFrames = frames
             dbgMaxFrames = frames
             dbgInFrames = 0
             dbgCallbacks = 0
             dbgWall = 0
+            dbgHostWall = 0
+            dbgHostSpans = 0
+            dbgCostSum = 0
+            dbgIdleSum = 0
+            dbgIdleSpans = 0
+            dbgLateSum = 0
+            dbgLateSpans = 0
             dbgDiscardBase = framesDiscarded
             paceLock.lock()
             dbgOpus = 0
@@ -975,8 +1320,22 @@ final class AudioCapture {
             paceLock.unlock()
             return
         }
-        let gap = now.timeIntervalSince(dbgLastStamp)
-        dbgLastStamp = now
+        let gap = machSeconds(stamp.entered &- dbgLastMach)
+        dbgLastMach = stamp.entered
+        if stamp.host > 0, dbgLastHost > 0, stamp.host > dbgLastHost {
+            dbgHostWall += machSeconds(stamp.host &- dbgLastHost)
+            dbgHostSpans += 1
+        }
+        dbgLastHost = stamp.host
+        dbgCostSum += machSeconds(stamp.spent)
+        if stamp.sinceReturn > 0 {
+            dbgIdleSum += machSeconds(stamp.sinceReturn)
+            dbgIdleSpans += 1
+        }
+        if stamp.host > 0, stamp.entered >= stamp.host {
+            dbgLateSum += machSeconds(stamp.entered &- stamp.host)
+            dbgLateSpans += 1
+        }
         dbgWall += gap
         dbgCallbacks += 1
         dbgInFrames += frames
@@ -989,16 +1348,31 @@ final class AudioCapture {
         dbgOpus = 0
         dbgMaxQueue = 0
         paceLock.unlock()
+        slotLock.lock()
+        let over = slotOverruns
+        slotOverruns = 0
+        slotLock.unlock()
         let callbacks = dbgCallbacks
         let incoming = dbgInFrames
         let minFrames = dbgMinFrames
         let maxFrames = dbgMaxFrames
         let wall = dbgWall
+        let hostMs = dbgHostSpans > 0 ? dbgHostWall / Double(dbgHostSpans) * 1000 : 0
+        let costUs = dbgCostSum / Double(callbacks) * 1_000_000
+        let idleMs = dbgIdleSpans > 0 ? dbgIdleSum / Double(dbgIdleSpans) * 1000 : 0
+        let lateMs = dbgLateSpans > 0 ? dbgLateSum / Double(dbgLateSpans) * 1000 : clockLateMs
         let discarded = framesDiscarded - dbgDiscardBase
         let pendingCount = pending.count
         dbgCallbacks = 0
         dbgInFrames = 0
         dbgWall = 0
+        dbgHostWall = 0
+        dbgHostSpans = 0
+        dbgCostSum = 0
+        dbgIdleSum = 0
+        dbgIdleSpans = 0
+        dbgLateSum = 0
+        dbgLateSpans = 0
         dbgMinFrames = frames
         dbgMaxFrames = frames
         dbgDiscardBase = framesDiscarded
@@ -1006,8 +1380,9 @@ final class AudioCapture {
         let audioMin = Double(minFrames) / hz * 1000
         let audioMax = Double(maxFrames) / hz * 1000
         let wallMs = wall / Double(callbacks) * 1000
+        let ratio = lockStep > 0 ? 1 / lockStep : 1
         let line = String(
-            format: "opus/s %.1f  cb/s %.1f  audio %.1f–%.1f ms  fr %d–%d  wall %.1f ms  q %d  src %@  disc %d  pend %d | sess %.0f  io %.0f ms  in %.0f  out %.0f  tap %.0f  conv %.0f>%.0f",
+            format: "opus/s %.1f  cb/s %.1f  audio %.1f–%.1f ms  fr %d–%d  wall %.1f ms  host %.1f ms  ppm %.0f  hostppm %.0f  late %.2f  idle %.1f  cost %.0fus  ratio %.3f  over %d  q %d  src %@  disc %d  pend %d | sess %.0f  io %.0f ms  in %.0f  out %.0f  tap %.0f  conv %.0f>%.0f",
             Double(opus) / wall,
             Double(callbacks) / wall,
             audioMin,
@@ -1015,6 +1390,14 @@ final class AudioCapture {
             minFrames,
             maxFrames,
             wallMs,
+            hostMs,
+            clockPpm,
+            clockHostPpm,
+            lateMs,
+            idleMs,
+            costUs,
+            ratio,
+            over,
             maxQueue,
             dbgPath,
             discarded,
