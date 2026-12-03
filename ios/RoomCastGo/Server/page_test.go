@@ -21,6 +21,7 @@ func TestListenerPageMatchesMacContract(t *testing.T) {
 		"The listener page could not load.",
 		"JavaScript is required.",
 		"100svh",
+		"RoomCast Go App",
 		"clamp(",
 		"max-height:700px",
 		"jitterBufferTarget=500",

@@ -57,7 +57,8 @@ body{min-height:100vh;min-height:100dvh;min-height:100svh;display:flex;align-ite
 #video{position:absolute;width:1px;height:1px;opacity:0;pointer-events:none}
 .frame{width:min(480px,100%);height:100svh;max-height:100svh;display:flex;flex-direction:column;justify-content:center;box-sizing:border-box;overflow:hidden}
 main{display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:clamp(8px,2.4svh,28px) 24px clamp(4px,1svh,8px);width:100%;margin:0 auto;box-sizing:border-box;min-height:0}
-#mark{width:clamp(48px,11svh,84px);height:clamp(48px,11svh,84px);border-radius:20px;display:block;margin:0 auto clamp(6px,1.6svh,18px);box-shadow:0 10px 28px rgba(0,0,0,.35)}
+#mark{width:clamp(48px,11svh,84px);height:clamp(48px,11svh,84px);border-radius:20px;display:block;margin:0 auto 0;box-shadow:0 10px 28px rgba(0,0,0,.35)}
+.brand{margin:clamp(4px,0.8svh,8px) auto clamp(6px,1.2svh,12px);font-size:clamp(11px,1.5svh,13px);font-weight:600;letter-spacing:.08em;color:rgba(255,255,255,.48)}
 .pill{display:inline-flex;align-items:center;gap:8px;margin:0 auto clamp(6px,1.6svh,16px);padding:clamp(4px,0.8svh,6px) 14px;border-radius:999px;background:rgba(8,6,24,.45);color:#2ec5b5;font-size:clamp(13px,1.8svh,15px);font-weight:700;letter-spacing:.04em}
 .dot{width:8px;height:8px;border-radius:50%;background:#2ec5b5;box-shadow:0 0 0 4px rgba(46,197,181,.18)}
 h1{margin:0;font-size:clamp(22px,4.2svh,30px);line-height:1.15;font-weight:800;letter-spacing:-.02em;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
@@ -83,7 +84,8 @@ footer{padding:clamp(4px,1svh,8px) 22px clamp(8px,2svh,22px);text-align:center}
 .noscript{margin:0;padding:16px 18px;text-align:center;font-size:20px;font-weight:800;line-height:1.3;color:#ff2a2a;background:#3a1016;border-bottom:4px solid #ff2a2a;animation:jsblink 1s step-start infinite}
 @keyframes jsblink{0%,49%{opacity:1}50%,100%{opacity:.15}}
 @media (max-height:700px){
-#mark{width:52px;height:52px;margin-bottom:8px;border-radius:14px}
+#mark{width:52px;height:52px;border-radius:14px}
+.brand{margin:4px auto 6px;font-size:11px}
 h1{font-size:22px}
 .pill{margin-bottom:8px}
 .stage{width:156px;height:156px;margin-top:8px}
@@ -100,6 +102,7 @@ footer{padding-bottom:10px}
 <div class="frame">
 <main>
 ` + heroTag + `
+<p class="brand">RoomCast Go App</p>
 <div class="pill"><span class="dot"></span><span id="live-text">LIVE</span></div>
 <h1 id="session">` + safeTitle + `</h1>
 <p id="status">` + waiting + `</p>
@@ -205,7 +208,7 @@ if(document.visibilityState==="visible")refreshSpec();
 });
 const params=new URLSearchParams(window.location.search);
 const debugOn=params.get("debug")==="1";
-let statsOn=debugOn;
+const statsOn=debugOn;
 let audioReceiver=null;
 let debugBox=null;
 function armReceiver(recv){
@@ -249,15 +252,6 @@ if(debugBox)debugBox.textContent=line
 }).catch(function(){});
 }
 setInterval(showStats,1000);
-const livePill=document.querySelector(".pill");
-if(livePill){
-livePill.style.cursor="pointer";
-livePill.addEventListener("click",()=>{
-statsOn=!statsOn;
-if(!statsOn&&debugBox&&!debugOn){debugBox.remove();debugBox=null;}
-if(statsOn)showStats();
-});
-}
 const wantMuted=parseBoolString(params.get("muted"),false);
 video.muted=wantMuted;
 video.autoplay=true;
