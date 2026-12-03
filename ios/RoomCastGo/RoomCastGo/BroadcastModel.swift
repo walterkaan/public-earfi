@@ -77,6 +77,10 @@ final class BroadcastModel: ObservableObject {
     @Published var networkNote = "Join a Wi-Fi network, or turn on Personal Hotspot."
     @Published var listeners = 0
     @Published var level: Float = 0
+    #if DEBUG
+    /// Latest capture timing line. Empty in Release.
+    @Published var captureDebug = ""
+    #endif
     /// Microphone permission for the idle meter. The system prompt is not shown until the in-app explainer continues.
     @Published var micAccess: AVAudioApplication.recordPermission = .undetermined
     @Published var clipping = false
@@ -723,6 +727,11 @@ final class BroadcastModel: ObservableObject {
         capture.onClip = { [weak self] on in
             Task { @MainActor in self?.clipping = on }
         }
+        #if DEBUG
+        capture.onCaptureDebug = { [weak self] line in
+            Task { @MainActor in self?.captureDebug = line }
+        }
+        #endif
         capture.onInput = { [weak self] name in
             Task { @MainActor in
                 guard let self else { return }

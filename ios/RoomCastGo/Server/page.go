@@ -210,8 +210,8 @@ let debugBox=null;
 function armReceiver(recv){
 if(!recv)return;
 audioReceiver=recv;
-try{if(typeof recv.jitterBufferTarget!=="undefined")recv.jitterBufferTarget=200;}catch(e){}
-try{if(typeof recv.playoutDelayHint!=="undefined")recv.playoutDelayHint=0.2;}catch(e){}
+try{if(typeof recv.jitterBufferTarget!=="undefined")recv.jitterBufferTarget=500;}catch(e){}
+try{if(typeof recv.playoutDelayHint!=="undefined")recv.playoutDelayHint=0.5;}catch(e){}
 }
 function ensureDebug(){
 if(!debugOn||debugBox)return;

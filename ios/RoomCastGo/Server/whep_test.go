@@ -228,61 +228,6 @@ func TestFreePlanRejectsTheFourthListener(t *testing.T) {
 	}
 }
 
-func TestPaceGapStaysOnTheFrame(t *testing.T) {
-	if paceGap(0) != opusFrame || paceGap(2) != opusFrame {
-		t.Fatal("a short queue should wait one Opus frame")
-	}
-	if paceGap(3) != 18*time.Millisecond {
-		t.Fatal("a callback burst should drain a little faster than realtime")
-	}
-}
-
-func TestBurstyOpusIsPaced(t *testing.T) {
-	s := testServer(t)
-	arrived := make(chan time.Time, 8)
-	stamps := make(chan uint32, 8)
-	client := dialListener(t, s.url(), func(track *webrtc.TrackRemote, _ *webrtc.RTPReceiver) {
-		for {
-			_ = track.SetReadDeadline(time.Now().Add(time.Second))
-			pkt, _, err := track.ReadRTP()
-			if err != nil {
-				return
-			}
-			arrived <- time.Now()
-			stamps <- pkt.Timestamp
-		}
-	})
-	waitConnected(t, client.pc)
-	for i := 0; i < 4; i++ {
-		s.publish([]byte{0xf8, 0x00, byte(i), 0x11, 0x22})
-	}
-	var times []time.Time
-	var marks []uint32
-	deadline := time.After(2 * time.Second)
-	for len(times) < 4 {
-		select {
-		case when := <-arrived:
-			times = append(times, when)
-			marks = append(marks, <-stamps)
-		case <-deadline:
-			t.Fatalf("heard %d packets", len(times))
-		}
-	}
-	span := times[3].Sub(times[0])
-	if span < 30*time.Millisecond {
-		t.Fatalf("four packets arrived as a burst in %s", span)
-	}
-	if span > 1500*time.Millisecond {
-		t.Fatalf("pacer stalled: %s", span)
-	}
-	for i := 1; i < len(marks); i++ {
-		delta := marks[i] - marks[i-1]
-		if delta != 960 {
-			t.Fatalf("rtp timestamp delta %d, want 960", delta)
-		}
-	}
-}
-
 func TestExportedListenerCap(t *testing.T) {
 	if err := Start(0, 0, "127.0.0.1", "lo", "RoomCast Broadcast", "Walt's iPhone", 1_700_000_000, freeListenerCap); err != nil {
 		t.Fatal(err)

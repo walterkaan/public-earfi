@@ -106,6 +106,18 @@ final class AudioCapture {
     private var packetsSent = 0
     private var packetsDropped = 0
     private var lastReport = Date.distantPast
+    #if DEBUG
+    /// Latest two-second capture summary. Debug builds only.
+    var onCaptureDebug: ((String) -> Void)?
+    private var dbgCallbacks = 0
+    private var dbgInFrames = 0
+    private var dbgMinFrames = 0
+    private var dbgMaxFrames = 0
+    private var dbgOpus = 0
+    private var dbgMaxQueue = 0
+    private var dbgWindow = Date()
+    private var dbgDiscardBase = 0
+    #endif
 
     /// Lists inputs and prefers a USB or other external port over the built-in mic.
     /// Safe to call before Start. Does not start the audio engine.
@@ -507,6 +519,9 @@ final class AudioCapture {
         let incoming = Int(buffer.frameLength)
         guard incoming > 0 else { return }
         framesIn += incoming
+        #if DEBUG
+        noteCaptureTick(frames: incoming, rate: buffer.format.sampleRate)
+        #endif
         if abs(buffer.format.sampleRate - converter.inputFormat.sampleRate) > 1
             || buffer.format.channelCount != converter.inputFormat.channelCount {
             framesDiscarded += incoming
@@ -765,12 +780,17 @@ final class AudioCapture {
         return sign * (0.89 + extra)
     }
 
-    /// Hand each 20 ms packet to the server immediately. The server, not this
-    /// queue, releases them on a 20 ms grid. A timer here ran slow and then
-    /// threw audio away. The serial queue only keeps order.
+    /// Send each 20 ms packet as soon as it is encoded. A timer that emits one
+    /// packet per tick runs slow and the drop-oldest cap then throws audio away.
+    /// The serial queue keeps order. Packets are dropped only if more than a
+    /// second is already waiting.
     private func handoff(_ packet: Data) {
         paceLock.lock()
         outbound.append(packet)
+        #if DEBUG
+        dbgOpus += 1
+        if outbound.count > dbgMaxQueue { dbgMaxQueue = outbound.count }
+        #endif
         let overflow = outbound.count - 50
         if overflow > 0 {
             outbound.removeFirst(overflow)
@@ -800,6 +820,62 @@ final class AudioCapture {
             onPacket?(packet)
         }
     }
+
+    #if DEBUG
+    /// Two-second snapshot of how steadily the microphone is producing 20 ms frames.
+    /// A healthy broadcast is about 50 Opus frames per second, callback sizes that
+    /// stay near one period, and a send queue that stays at 1.
+    private func noteCaptureTick(frames: Int, rate: Double) {
+        if dbgCallbacks == 0 {
+            dbgMinFrames = frames
+            dbgMaxFrames = frames
+            dbgWindow = Date()
+            dbgDiscardBase = framesDiscarded
+        } else {
+            if frames < dbgMinFrames { dbgMinFrames = frames }
+            if frames > dbgMaxFrames { dbgMaxFrames = frames }
+        }
+        dbgCallbacks += 1
+        dbgInFrames += frames
+        let elapsed = Date().timeIntervalSince(dbgWindow)
+        guard elapsed >= 2 else { return }
+        paceLock.lock()
+        let opus = dbgOpus
+        let maxQueue = dbgMaxQueue
+        dbgOpus = 0
+        dbgMaxQueue = 0
+        paceLock.unlock()
+        let callbacks = dbgCallbacks
+        let incoming = dbgInFrames
+        let minFrames = dbgMinFrames
+        let maxFrames = dbgMaxFrames
+        let discarded = framesDiscarded - dbgDiscardBase
+        let pendingCount = pending.count
+        dbgCallbacks = 0
+        dbgInFrames = 0
+        let hz = rate > 0 ? rate : 48_000
+        let minMs = Double(minFrames) / hz * 1000
+        let maxMs = Double(maxFrames) / hz * 1000
+        let line = String(
+            format: "cb/s %.1f  opus/s %.1f  callback %.1f–%.1f ms (%d–%d fr @ %.0f Hz)  maxQueue %d  discarded %d  pending %d",
+            Double(callbacks) / elapsed,
+            Double(opus) / elapsed,
+            minMs,
+            maxMs,
+            minFrames,
+            maxFrames,
+            hz,
+            maxQueue,
+            discarded,
+            pendingCount
+        )
+        log.info("\(line, privacy: .public)")
+        let summary = line
+        DispatchQueue.main.async { [weak self] in
+            self?.onCaptureDebug?(summary)
+        }
+    }
+    #endif
 
     private func maybeLogStats() {
         #if DEBUG

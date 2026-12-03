@@ -470,6 +470,16 @@ struct BroadcastView: View {
                     .foregroundStyle(.white.opacity(0.62))
                     .multilineTextAlignment(.center)
                     .frame(maxWidth: .infinity)
+                #if DEBUG
+                if !model.captureDebug.isEmpty {
+                    Text(model.captureDebug)
+                        .font(.caption2.monospaced())
+                        .foregroundStyle(Color.roomAmber)
+                        .multilineTextAlignment(.center)
+                        .frame(maxWidth: .infinity)
+                        .textSelection(.enabled)
+                }
+                #endif
             }
         }
     }

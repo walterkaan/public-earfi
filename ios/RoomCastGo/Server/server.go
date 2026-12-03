@@ -55,15 +55,6 @@ type server struct {
 	listener    net.Listener
 	udpConn     *net.UDPConn
 	tcpListener *net.TCPListener
-
-	// paceMu guards the send queue. Packets are released on a 20 ms grid so a
-	// capture callback that emits several Opus frames at once does not arrive
-	// at the listener as one burst. The listener's jitter buffer time-stretches
-	// those bursts, which is the bubbling sound.
-	paceMu     sync.Mutex
-	paceQ      [][]byte
-	pacing     bool
-	paceClosed bool
 }
 
 func newServer(httpPort, icePort int, ip, iface, title, host string, started int64, maxListeners int) (*server, error) {
@@ -225,88 +216,11 @@ func (s *server) publish(packet []byte) {
 	}
 	buf := make([]byte, len(packet))
 	copy(buf, packet)
-	s.paceMu.Lock()
-	if s.paceClosed {
-		s.paceMu.Unlock()
-		return
-	}
-	s.paceQ = append(s.paceQ, buf)
-	// A capture callback can hand over a few frames at once. Keep that
-	// burst. Anything deeper is clock drift, and it is shed one packet at
-	// a time so a stall cannot dump a whole second later.
-	for len(s.paceQ) > 8 {
-		s.paceQ = s.paceQ[1:]
-	}
-	start := !s.pacing
-	if start {
-		s.pacing = true
-	}
-	s.paceMu.Unlock()
-	if start {
-		go s.paceLoop()
-	}
-}
-
-// paceGap is the wall-clock wait before the next packet. Each packet is still
-// 20 ms of audio. A short queue uses that same interval. A queue left by one
-// fat callback is drained a little faster so it does not become a network burst
-// and does not sit in the listener's jitter buffer.
-func paceGap(queuedAfterPop int) time.Duration {
-	if queuedAfterPop >= 3 {
-		return 18 * time.Millisecond
-	}
-	return opusFrame
-}
-
-func (s *server) paceLoop() {
-	next := time.Now()
-	for {
-		s.paceMu.Lock()
-		if s.paceClosed || len(s.paceQ) == 0 {
-			s.pacing = false
-			s.paceMu.Unlock()
-			return
-		}
-		packet := s.paceQ[0]
-		s.paceQ = s.paceQ[1:]
-		queued := len(s.paceQ)
-		s.paceMu.Unlock()
-
-		gap := paceGap(queued)
-		if wait := time.Until(next); wait > 0 {
-			timer := time.NewTimer(wait)
-			select {
-			case <-timer.C:
-			case <-s.ctx.Done():
-				timer.Stop()
-				s.finishPace()
-				return
-			}
-		}
-		s.mu.Lock()
-		closed := s.closed
-		s.mu.Unlock()
-		if closed {
-			s.finishPace()
-			return
-		}
-		// Duration stays one Opus frame even when the wall gap is 18 ms.
-		// Shortening the RTP duration would play the audio fast.
-		_ = s.track.WriteSample(media.Sample{Data: packet, Duration: opusFrame})
-		now := time.Now()
-		if next.Before(now) {
-			next = now.Add(gap)
-		} else {
-			next = next.Add(gap)
-		}
-	}
-}
-
-func (s *server) finishPace() {
-	s.paceMu.Lock()
-	s.pacing = false
-	s.paceQ = nil
-	s.paceMu.Unlock()
+	// Packetized once. Each bound peer then encrypts its own SRTP copy.
+	// Sent as soon as the capture path encodes it. A wall-clock pacer here
+	// drifted from the microphone clock: the listener heard a gap, then the
+	// queued frames at a faster tempo.
+	_ = s.track.WriteSample(media.Sample{Data: buf, Duration: opusFrame})
 }
 
 func (s *server) listenerCount() int {
@@ -357,10 +271,6 @@ func (s *server) stop() {
 	sessions := s.sessions
 	s.sessions = map[string]*session{}
 	s.mu.Unlock()
-	s.paceMu.Lock()
-	s.paceClosed = true
-	s.paceQ = nil
-	s.paceMu.Unlock()
 	s.cancel()
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
