@@ -115,8 +115,17 @@ final class AudioCapture {
     private var dbgMaxFrames = 0
     private var dbgOpus = 0
     private var dbgMaxQueue = 0
-    private var dbgWindow = Date()
+    private var dbgHaveStamp = false
+    private var dbgLastStamp = Date()
+    private var dbgWall = 0.0
     private var dbgDiscardBase = 0
+    private var dbgSessionHz = 0.0
+    private var dbgIO = 0.0
+    private var dbgNodeInHz = 0.0
+    private var dbgNodeOutHz = 0.0
+    private var dbgTapHz = 0.0
+    private var dbgConvInHz = 0.0
+    private var dbgConvOutHz = 0.0
     #endif
 
     /// Lists inputs and prefers a USB or other external port over the built-in mic.
@@ -339,6 +348,11 @@ final class AudioCapture {
         try session.setPreferredIOBufferDuration(0.02)
         try session.setActive(true)
         applyPreferredInput()
+        // The preferred duration is a hint. Ask again once the route is chosen
+        // so a USB card is not left on the 100 ms period it started with.
+        if session.ioBufferDuration > 0.025 {
+            try? session.setPreferredIOBufferDuration(0.02)
+        }
         if session.sampleRate == 0 {
             try session.setPreferredSampleRate(48_000)
             try session.setActive(true)
@@ -412,7 +426,10 @@ final class AudioCapture {
         convertOut = AVAudioPCMBuffer(pcmFormat: target, frameCapacity: 16_384)
         pending.removeAll(keepingCapacity: true)
         input.removeTap(onBus: 0)
-        let bufferSize = sliceFrames(format: hardware, session: session, unit: input.audioUnit)
+        let bufferSize = sliceFrames(format: hardware, unit: input.audioUnit)
+        #if DEBUG
+        rememberCaptureRates(session: session, node: input, tap: hardware)
+        #endif
         input.installTap(onBus: 0, bufferSize: bufferSize, format: hardware) { [weak self] buffer, _ in
             self?.consume(buffer)
         }
@@ -489,13 +506,12 @@ final class AudioCapture {
         engine.mainMixerNode.outputVolume = 1
     }
 
-    /// Tap length follows this slice: the hardware IO size, and never more
-    /// than the unit's maximum frames per slice. The callback reads
-    /// `buffer.frameLength`, which is the count the unit actually rendered.
-    private func sliceFrames(format: AVAudioFormat, session: AVAudioSession, unit: AudioUnit?) -> AVAudioFrameCount {
+    /// About 20 ms, one Opus frame. Asking for `ioBufferDuration` made a USB
+    /// card's 100 ms period the tap size, so five frames left in one clump.
+    /// The callback still reports whatever the device actually rendered.
+    private func sliceFrames(format: AVAudioFormat, unit: AudioUnit?) -> AVAudioFrameCount {
         let rate = format.sampleRate > 0 ? format.sampleRate : 48_000
-        let duration = session.ioBufferDuration > 0 ? session.ioBufferDuration : 0.02
-        var frames = AVAudioFrameCount((rate * duration).rounded())
+        var frames = AVAudioFrameCount((rate * 0.02).rounded())
         if frames < 256 { frames = 256 }
         guard let unit else { return frames }
         var maxFrames: UInt32 = 0
@@ -519,9 +535,6 @@ final class AudioCapture {
         let incoming = Int(buffer.frameLength)
         guard incoming > 0 else { return }
         framesIn += incoming
-        #if DEBUG
-        noteCaptureTick(frames: incoming, rate: buffer.format.sampleRate)
-        #endif
         if abs(buffer.format.sampleRate - converter.inputFormat.sampleRate) > 1
             || buffer.format.channelCount != converter.inputFormat.channelCount {
             framesDiscarded += incoming
@@ -578,6 +591,9 @@ final class AudioCapture {
         if offset < buffer.frameLength {
             framesDiscarded += Int(buffer.frameLength - offset)
         }
+        #if DEBUG
+        noteCaptureTick(frames: incoming, rate: buffer.format.sampleRate)
+        #endif
         maybeLogStats()
     }
 
@@ -822,23 +838,45 @@ final class AudioCapture {
     }
 
     #if DEBUG
-    /// Two-second snapshot of how steadily the microphone is producing 20 ms frames.
-    /// A healthy broadcast is about 50 Opus frames per second, callback sizes that
-    /// stay near one period, and a send queue that stays at 1.
+    private func rememberCaptureRates(session: AVAudioSession, node: AVAudioInputNode, tap: AVAudioFormat) {
+        dbgSessionHz = session.sampleRate
+        dbgIO = session.ioBufferDuration
+        dbgNodeInHz = node.inputFormat(forBus: 0).sampleRate
+        dbgNodeOutHz = node.outputFormat(forBus: 0).sampleRate
+        dbgTapHz = tap.sampleRate
+        dbgConvInHz = converter?.inputFormat.sampleRate ?? tap.sampleRate
+        dbgConvOutHz = converter?.outputFormat.sampleRate ?? 48_000
+        dbgHaveStamp = false
+    }
+
+    /// Rates use the gaps between callbacks. Counting the callback that opens
+    /// the window as well as the one that closes it turned a steady 10 Hz of
+    /// 100 ms buffers into a reported 10.5 Hz and 52.5 Opus frames per second.
     private func noteCaptureTick(frames: Int, rate: Double) {
-        if dbgCallbacks == 0 {
+        let now = Date()
+        if !dbgHaveStamp {
+            dbgHaveStamp = true
+            dbgLastStamp = now
             dbgMinFrames = frames
             dbgMaxFrames = frames
-            dbgWindow = Date()
+            dbgInFrames = 0
+            dbgCallbacks = 0
+            dbgWall = 0
             dbgDiscardBase = framesDiscarded
-        } else {
-            if frames < dbgMinFrames { dbgMinFrames = frames }
-            if frames > dbgMaxFrames { dbgMaxFrames = frames }
+            paceLock.lock()
+            dbgOpus = 0
+            dbgMaxQueue = 0
+            paceLock.unlock()
+            return
         }
+        let gap = now.timeIntervalSince(dbgLastStamp)
+        dbgLastStamp = now
+        dbgWall += gap
         dbgCallbacks += 1
         dbgInFrames += frames
-        let elapsed = Date().timeIntervalSince(dbgWindow)
-        guard elapsed >= 2 else { return }
+        if frames < dbgMinFrames { dbgMinFrames = frames }
+        if frames > dbgMaxFrames { dbgMaxFrames = frames }
+        guard dbgWall >= 2, dbgCallbacks > 0 else { return }
         paceLock.lock()
         let opus = dbgOpus
         let maxQueue = dbgMaxQueue
@@ -849,30 +887,41 @@ final class AudioCapture {
         let incoming = dbgInFrames
         let minFrames = dbgMinFrames
         let maxFrames = dbgMaxFrames
+        let wall = dbgWall
         let discarded = framesDiscarded - dbgDiscardBase
         let pendingCount = pending.count
         dbgCallbacks = 0
         dbgInFrames = 0
+        dbgWall = 0
+        dbgMinFrames = frames
+        dbgMaxFrames = frames
+        dbgDiscardBase = framesDiscarded
         let hz = rate > 0 ? rate : 48_000
-        let minMs = Double(minFrames) / hz * 1000
-        let maxMs = Double(maxFrames) / hz * 1000
+        let audioMin = Double(minFrames) / hz * 1000
+        let audioMax = Double(maxFrames) / hz * 1000
+        let wallMs = wall / Double(callbacks) * 1000
         let line = String(
-            format: "cb/s %.1f  opus/s %.1f  callback %.1f–%.1f ms (%d–%d fr @ %.0f Hz)  maxQueue %d  discarded %d  pending %d",
-            Double(callbacks) / elapsed,
-            Double(opus) / elapsed,
-            minMs,
-            maxMs,
-            minFrames,
-            maxFrames,
-            hz,
+            format: "opus/s %.1f  cb/s %.1f  audio %.1f–%.1f ms  wall %.1f ms  q %d  disc %d  pend %d | sess %.0f  io %.0f ms  in %.0f  out %.0f  tap %.0f  conv %.0f>%.0f",
+            Double(opus) / wall,
+            Double(callbacks) / wall,
+            audioMin,
+            audioMax,
+            wallMs,
             maxQueue,
             discarded,
-            pendingCount
+            pendingCount,
+            dbgSessionHz,
+            dbgIO * 1000,
+            dbgNodeInHz,
+            dbgNodeOutHz,
+            dbgTapHz,
+            dbgConvInHz,
+            dbgConvOutHz
         )
+        _ = incoming
         log.info("\(line, privacy: .public)")
-        let summary = line
         DispatchQueue.main.async { [weak self] in
-            self?.onCaptureDebug?(summary)
+            self?.onCaptureDebug?(line)
         }
     }
     #endif
@@ -1190,7 +1239,7 @@ final class AudioCapture {
             input.removeTap(onBus: 0)
             previewTap = false
         }
-        let bufferSize = sliceFrames(format: hardware, session: AVAudioSession.sharedInstance(), unit: input.audioUnit)
+        let bufferSize = sliceFrames(format: hardware, unit: input.audioUnit)
         input.installTap(onBus: 0, bufferSize: bufferSize, format: hardware) { [weak self] buffer, _ in
             self?.notePreviewLevel(buffer)
         }
