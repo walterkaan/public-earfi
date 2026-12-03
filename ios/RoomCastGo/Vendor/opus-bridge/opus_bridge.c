@@ -20,12 +20,22 @@ OpusEncoder *roomcast_opus_create(int channels, int bitrate, int application, in
         return 0;
     }
     opus_encoder_ctl(encoder, OPUS_SET_BITRATE(bitrate));
+    opus_encoder_ctl(encoder, OPUS_SET_COMPLEXITY(10));
+    /* Constrained VBR stays near the target. Unconstrained VBR dips into a
+       watery frame, which is the bubbling sound on a steady 20 ms input. */
     opus_encoder_ctl(encoder, OPUS_SET_VBR(1));
+    opus_encoder_ctl(encoder, OPUS_SET_VBR_CONSTRAINT(1));
     opus_encoder_ctl(encoder, OPUS_SET_SIGNAL(app == OPUS_APPLICATION_AUDIO ? OPUS_SIGNAL_MUSIC : OPUS_SIGNAL_VOICE));
+    /* Automatic bandwidth switches mid-stream. Each switch is a discontinuity
+       both browsers decode as a bubble. Stay full-band. */
+    opus_encoder_ctl(encoder, OPUS_SET_MAX_BANDWIDTH(OPUS_BANDWIDTH_FULLBAND));
+    opus_encoder_ctl(encoder, OPUS_SET_BANDWIDTH(OPUS_BANDWIDTH_FULLBAND));
     opus_encoder_ctl(encoder, OPUS_SET_DTX(0));
     opus_encoder_ctl(encoder, OPUS_SET_INBAND_FEC(1));
-    opus_encoder_ctl(encoder, OPUS_SET_PACKET_LOSS_PERC(15));
-    opus_encoder_ctl(encoder, OPUS_SET_LSB_DEPTH(16));
+    /* FEC stays on so one lost packet can be repaired. Expecting 15% loss
+       spends the frame on redundancy and starves the audible signal. */
+    opus_encoder_ctl(encoder, OPUS_SET_PACKET_LOSS_PERC(2));
+    opus_encoder_ctl(encoder, OPUS_SET_LSB_DEPTH(24));
     return encoder;
 }
 

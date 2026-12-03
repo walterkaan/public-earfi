@@ -25,6 +25,8 @@ func TestListenerPageMatchesMacContract(t *testing.T) {
 		"max-height:700px",
 		"jitterBufferTarget=500",
 		"playoutDelayHint=0.5",
+		"statsOn",
+		"concealmentEvents",
 		"MediaMTXWebRTCReader",
 		`readyState==="ended"`,
 		"Room &lt;Cast&gt; &amp; &#34;live&#34;",

@@ -205,6 +205,7 @@ if(document.visibilityState==="visible")refreshSpec();
 });
 const params=new URLSearchParams(window.location.search);
 const debugOn=params.get("debug")==="1";
+let statsOn=debugOn;
 let audioReceiver=null;
 let debugBox=null;
 function armReceiver(recv){
@@ -214,7 +215,7 @@ try{if(typeof recv.jitterBufferTarget!=="undefined")recv.jitterBufferTarget=500;
 try{if(typeof recv.playoutDelayHint!=="undefined")recv.playoutDelayHint=0.5;}catch(e){}
 }
 function ensureDebug(){
-if(!debugOn||debugBox)return;
+if(!(statsOn||debugOn)||debugBox)return;
 debugBox=document.createElement("pre");
 debugBox.id="rtc-debug";
 debugBox.setAttribute("style","position:fixed;left:8px;right:8px;bottom:8px;margin:0;padding:8px;background:rgba(0,0,0,.75);color:#d7fff4;font:12px/1.35 ui-monospace,monospace;white-space:pre-wrap;z-index:20;border-radius:8px");
@@ -222,7 +223,7 @@ document.body.appendChild(debugBox);
 }
 function statText(v){return v==null?"-":String(v);}
 function showStats(){
-if(!debugOn||!audioReceiver||typeof audioReceiver.getStats!=="function")return;
+if(!(statsOn||debugOn)||!audioReceiver||typeof audioReceiver.getStats!=="function")return;
 ensureDebug();
 audioReceiver.getStats().then(function(report){
 let line="no inbound-rtp audio";
@@ -244,7 +245,16 @@ line="packetsLost "+statText(stat.packetsLost)+"\n"
 if(debugBox)debugBox.textContent=line;
 }).catch(function(){});
 }
-if(debugOn)setInterval(showStats,1000);
+setInterval(showStats,1000);
+const livePill=document.querySelector(".pill");
+if(livePill){
+livePill.style.cursor="pointer";
+livePill.addEventListener("click",()=>{
+statsOn=!statsOn;
+if(!statsOn&&debugBox&&!debugOn){debugBox.remove();debugBox=null;}
+if(statsOn)showStats();
+});
+}
 const wantMuted=parseBoolString(params.get("muted"),false);
 video.muted=wantMuted;
 video.autoplay=true;
