@@ -228,6 +228,64 @@ func TestFreePlanRejectsTheFourthListener(t *testing.T) {
 	}
 }
 
+func TestBurstSamplesKeepSampleTimestamps(t *testing.T) {
+	s := testServer(t)
+	arrived := make(chan *webrtc.TrackRemote, 1)
+	// ReadRTP is on the track, so keep the track and pull packets below.
+	pkts := make(chan struct {
+		stamp uint32
+		seq   uint16
+	}, 8)
+	client := dialListener(t, s.url(), func(track *webrtc.TrackRemote, _ *webrtc.RTPReceiver) {
+		select {
+		case arrived <- track:
+		default:
+		}
+		for {
+			_ = track.SetReadDeadline(time.Now().Add(time.Second))
+			pkt, _, err := track.ReadRTP()
+			if err != nil {
+				return
+			}
+			select {
+			case pkts <- struct {
+				stamp uint32
+				seq   uint16
+			}{pkt.Timestamp, pkt.SequenceNumber}:
+			default:
+			}
+		}
+	})
+	waitConnected(t, client.pc)
+	// Five frames with no delay, the shape of one old 100 ms tap callback.
+	for i := 0; i < 5; i++ {
+		s.publish([]byte{0xf8, 0x00, byte(i), 0x11, 0x22})
+	}
+	var got []struct {
+		stamp uint32
+		seq   uint16
+	}
+	deadline := time.After(2 * time.Second)
+	for len(got) < 5 {
+		select {
+		case pkt := <-pkts:
+			got = append(got, pkt)
+		case <-deadline:
+			t.Fatalf("heard %d packets", len(got))
+		}
+	}
+	for i := 1; i < len(got); i++ {
+		delta := got[i].stamp - got[i-1].stamp
+		if delta != 960 {
+			t.Fatalf("rtp timestamp delta %d, want 960 (sample count, not wall clock)", delta)
+		}
+		if got[i].seq != got[i-1].seq+1 {
+			t.Fatalf("sequence %d then %d", got[i-1].seq, got[i].seq)
+		}
+	}
+	_ = arrived
+}
+
 func TestExportedListenerCap(t *testing.T) {
 	if err := Start(0, 0, "127.0.0.1", "lo", "RoomCast Broadcast", "Walt's iPhone", 1_700_000_000, freeListenerCap); err != nil {
 		t.Fatal(err)

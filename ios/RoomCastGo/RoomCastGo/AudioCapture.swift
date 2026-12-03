@@ -94,6 +94,11 @@ final class AudioCapture {
     private var clearInterruption = false
     private var pullScratch: AVAudioPCMBuffer?
     private var convertOut: AVAudioPCMBuffer?
+    /// Render-callback capture. The installTap path coalesces a 20 ms IO cycle into 100 ms.
+    private var sinkNode: AVAudioSinkNode?
+    private var renderIn: AVAudioPCMBuffer?
+    private var legacyTap = false
+    private var captureIsSink = false
     private let paceQueue = DispatchQueue(label: "channel.roomcast.go.pace")
     private let paceLock = NSLock()
     private var outbound: [Data] = []
@@ -126,6 +131,7 @@ final class AudioCapture {
     private var dbgTapHz = 0.0
     private var dbgConvInHz = 0.0
     private var dbgConvOutHz = 0.0
+    private var dbgPath = "tap"
     #endif
 
     /// Lists inputs and prefers a USB or other external port over the built-in mic.
@@ -257,7 +263,17 @@ final class AudioCapture {
             try configureSession()
             observeSession()
             try installTap()
-            try startEngine()
+            do {
+                try startEngine()
+            } catch {
+                guard captureIsSink else { throw error }
+                #if DEBUG
+                log.error("sink capture did not start, using the tap: \(error.localizedDescription, privacy: .public)")
+                #endif
+                removeLiveCapture()
+                try installLegacyTap()
+                try startEngine()
+            }
             reapplyBoost()
             mixLock.lock()
             running = true
@@ -321,7 +337,7 @@ final class AudioCapture {
             NotificationCenter.default.removeObserver(observer)
         }
         observers.removeAll()
-        engine.inputNode.removeTap(onBus: 0)
+        removeLiveCapture()
         engine.stop()
         detachSilence()
         voiceProcessing = false
@@ -425,13 +441,30 @@ final class AudioCapture {
         pullScratch = AVAudioPCMBuffer(pcmFormat: hardware, frameCapacity: 16_384)
         convertOut = AVAudioPCMBuffer(pcmFormat: target, frameCapacity: 16_384)
         pending.removeAll(keepingCapacity: true)
-        input.removeTap(onBus: 0)
-        let bufferSize = sliceFrames(format: hardware, unit: input.audioUnit)
-        #if DEBUG
-        rememberCaptureRates(session: session, node: input, tap: hardware)
-        #endif
-        input.installTap(onBus: 0, bufferSize: bufferSize, format: hardware) { [weak self] buffer, _ in
-            self?.consume(buffer)
+        removeLiveCapture()
+        let rendered = input.outputFormat(forBus: 0)
+        if rendered.sampleRate > 0, rendered.channelCount > 0, attachSink(input: input, format: rendered) {
+            if rendered.sampleRate != hardware.sampleRate || rendered.channelCount != hardware.channelCount {
+                guard let retarget = AVAudioConverter(from: rendered, to: target) else {
+                    removeLiveCapture()
+                    try installLegacyTap()
+                    engine.prepare()
+                    if voiceProcessing {
+                        engine.mainMixerNode.outputVolume = 0
+                    }
+                    return
+                }
+                retarget.primeMethod = .none
+                self.converter = retarget
+                pullScratch = AVAudioPCMBuffer(pcmFormat: rendered, frameCapacity: 16_384)
+            }
+            captureIsSink = true
+            #if DEBUG
+            rememberCaptureRates(session: session, node: input, tap: rendered)
+            dbgPath = "sink"
+            #endif
+        } else {
+            try installLegacyTap()
         }
         engine.prepare()
         if voiceProcessing {
@@ -504,6 +537,79 @@ final class AudioCapture {
         }
         engine.disconnectNodeOutput(engine.mainMixerNode)
         engine.mainMixerNode.outputVolume = 1
+    }
+
+    /// Pulls the input at the audio unit's own slice. `installTap` ignores the
+    /// requested size and delivers 100 ms even when the session IO buffer is 20 ms.
+    private func attachSink(input: AVAudioInputNode, format: AVAudioFormat) -> Bool {
+        guard let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 16_384) else { return false }
+        renderIn = buffer
+        let sink = AVAudioSinkNode { [weak self] _, frameCount, audioBufferList -> OSStatus in
+            self?.ingestSink(frameCount: frameCount, list: audioBufferList)
+            return noErr
+        }
+        engine.attach(sink)
+        engine.connect(input, to: sink, format: format)
+        sinkNode = sink
+        return true
+    }
+
+    private func ingestSink(frameCount: AVAudioFrameCount, list: UnsafePointer<AudioBufferList>) {
+        guard frameCount > 0, let dst = renderIn, dst.frameCapacity >= frameCount else { return }
+        let src = UnsafeMutableAudioBufferListPointer(UnsafeMutablePointer(mutating: list))
+        let out = UnsafeMutableAudioBufferListPointer(dst.mutableAudioBufferList)
+        let buffers = min(src.count, out.count)
+        for index in 0..<buffers {
+            guard let from = src[index].mData, let to = out[index].mData else { continue }
+            let bytes = Int(src[index].mDataByteSize)
+            guard bytes > 0 else { continue }
+            memcpy(to, from, bytes)
+        }
+        dst.frameLength = frameCount
+        consume(dst)
+    }
+
+    private func installLegacyTap() throws {
+        let input = engine.inputNode
+        let hardware = input.inputFormat(forBus: 0)
+        guard hardware.sampleRate > 0, hardware.channelCount > 0 else {
+            throw CaptureError(message: "The microphone has no audio format yet. Plug it in and tap Start again.")
+        }
+        if hardware.sampleRate != converter?.inputFormat.sampleRate
+            || hardware.channelCount != converter?.inputFormat.channelCount {
+            guard let target = targetFormat, let retarget = AVAudioConverter(from: hardware, to: target) else {
+                throw CaptureError(message: "Could not convert the input to 48 kHz.")
+            }
+            retarget.primeMethod = .none
+            converter = retarget
+            pullScratch = AVAudioPCMBuffer(pcmFormat: hardware, frameCapacity: 16_384)
+        }
+        let bufferSize = sliceFrames(format: hardware, unit: input.audioUnit)
+        input.installTap(onBus: 0, bufferSize: bufferSize, format: hardware) { [weak self] buffer, _ in
+            self?.consume(buffer)
+        }
+        legacyTap = true
+        captureIsSink = false
+        #if DEBUG
+        rememberCaptureRates(session: AVAudioSession.sharedInstance(), node: input, tap: hardware)
+        dbgPath = "tap"
+        #endif
+    }
+
+    private func removeLiveCapture() {
+        if legacyTap {
+            engine.inputNode.removeTap(onBus: 0)
+            legacyTap = false
+        }
+        if let sinkNode {
+            engine.disconnectNodeInput(sinkNode)
+            if engine.attachedNodes.contains(sinkNode) {
+                engine.detach(sinkNode)
+            }
+            self.sinkNode = nil
+        }
+        renderIn = nil
+        captureIsSink = false
     }
 
     /// About 20 ms, one Opus frame. Asking for `ioBufferDuration` made a USB
@@ -901,13 +1007,16 @@ final class AudioCapture {
         let audioMax = Double(maxFrames) / hz * 1000
         let wallMs = wall / Double(callbacks) * 1000
         let line = String(
-            format: "opus/s %.1f  cb/s %.1f  audio %.1f–%.1f ms  wall %.1f ms  q %d  disc %d  pend %d | sess %.0f  io %.0f ms  in %.0f  out %.0f  tap %.0f  conv %.0f>%.0f",
+            format: "opus/s %.1f  cb/s %.1f  audio %.1f–%.1f ms  fr %d–%d  wall %.1f ms  q %d  src %@  disc %d  pend %d | sess %.0f  io %.0f ms  in %.0f  out %.0f  tap %.0f  conv %.0f>%.0f",
             Double(opus) / wall,
             Double(callbacks) / wall,
             audioMin,
             audioMax,
+            minFrames,
+            maxFrames,
             wallMs,
             maxQueue,
+            dbgPath,
             discarded,
             pendingCount,
             dbgSessionHz,
@@ -1006,13 +1115,15 @@ final class AudioCapture {
 
     private func graphMatchesInput() -> Bool {
         guard let converter else { return false }
-        let hardware = engine.inputNode.inputFormat(forBus: 0)
+        let node = engine.inputNode
+        let hardware = captureIsSink ? node.outputFormat(forBus: 0) : node.inputFormat(forBus: 0)
         // A zero rate means the format is not readable from this thread.
         // Tearing the engine down on that guess is what made the audio click.
         if hardware.sampleRate <= 0 || hardware.channelCount <= 0 {
             return true
         }
         return hardware.sampleRate == converter.inputFormat.sampleRate
+            && hardware.channelCount == converter.inputFormat.channelCount
     }
 
     private func handleInterruption(_ note: Notification) {
@@ -1097,7 +1208,7 @@ final class AudioCapture {
             }
         }
         engine.stop()
-        engine.inputNode.removeTap(onBus: 0)
+        removeLiveCapture()
         detachSilence()
         engine.reset()
         do {
