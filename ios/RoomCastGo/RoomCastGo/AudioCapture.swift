@@ -1,6 +1,7 @@
 import AVFoundation
 import AudioToolbox
 import Foundation
+import QuartzCore
 import os
 
 /// One render-callback slice. Filled on the realtime thread, read on the capture queue.
@@ -128,6 +129,10 @@ final class AudioCapture {
     private var captureWake = DispatchSemaphore(value: 0)
     private var captureQuiesced = DispatchSemaphore(value: 0)
     private var captureWorkerOn = false
+    /// `CACurrentMediaTime` of the last render callback. The lock screen can
+    /// leave `AVAudioEngine.isRunning` true while the sink is no longer pulled.
+    private var lastCallbackAt = 0.0
+    private var silenceWatch: DispatchSourceTimer?
     private var legacyTap = false
     private var captureIsSink = false
     #if DEBUG
@@ -340,6 +345,8 @@ final class AudioCapture {
             paceStopped = false
             paceLock.unlock()
             reportInput()
+            noteEngineStarted()
+            startSilenceWatch()
             #if DEBUG
             log.info("capture started")
             #endif
@@ -380,6 +387,7 @@ final class AudioCapture {
     }
 
     private func tearDownOnQueue() {
+        stopSilenceWatch()
         pendingRebuild?.cancel()
         pendingRebuild = nil
         rebuildAgain = false
@@ -515,12 +523,10 @@ final class AudioCapture {
                 guard let retarget = AVAudioConverter(from: rendered, to: target) else {
                     removeLiveCapture()
                     try installLegacyTap()
-                    engine.prepare()
-                    if voiceProcessing {
-                        engine.mainMixerNode.outputVolume = 0
-                    }
-                    startCaptureWorker()
-                    return
+                engine.prepare()
+                keepOutputAlive()
+                startCaptureWorker()
+                return
                 }
                 retarget.primeMethod = .none
                 self.converter = retarget
@@ -535,10 +541,21 @@ final class AudioCapture {
             try installLegacyTap()
         }
         engine.prepare()
+        keepOutputAlive()
+        startCaptureWorker()
+    }
+
+    /// An input-only graph stops being pulled when the screen locks, and
+    /// `isRunning` can stay true. A silent output keeps the IO unit inside the
+    /// background-audio session. Volume stays at zero so the speaker is quiet.
+    private func keepOutputAlive() {
         if voiceProcessing {
             engine.mainMixerNode.outputVolume = 0
+            return
         }
-        startCaptureWorker()
+        let format = engine.outputNode.inputFormat(forBus: 0)
+        guard format.sampleRate > 0, format.channelCount > 0 else { return }
+        connectSilence(format: format)
     }
 
     /// The built-in mic's voice-processing unit renders an output bus for the
@@ -628,6 +645,7 @@ final class AudioCapture {
 
     private func ingestSink(frameCount: AVAudioFrameCount, list: UnsafePointer<AudioBufferList>, time: UnsafePointer<AudioTimeStamp>) {
         guard frameCount > 0 else { return }
+        noteCallbackArrived()
         #if DEBUG
         let entered = mach_absolute_time()
         let sinceReturn = lastCallbackReturn == 0 ? 0 : entered &- lastCallbackReturn
@@ -700,6 +718,7 @@ final class AudioCapture {
         let bufferSize = sliceFrames(format: hardware, unit: input.audioUnit)
         input.installTap(onBus: 0, bufferSize: bufferSize, format: hardware) { [weak self] buffer, time in
             guard let self, buffer.frameLength > 0 else { return }
+            self.noteCallbackArrived()
             #if DEBUG
             let entered = mach_absolute_time()
             let sinceReturn = self.lastCallbackReturn == 0 ? 0 : entered &- self.lastCallbackReturn
@@ -800,6 +819,70 @@ final class AudioCapture {
         slotFilled += 1
         slotLock.unlock()
         captureWake.signal()
+    }
+
+    /// The render thread only stores a time. The watchdog reads it.
+    private func noteCallbackArrived() {
+        slotLock.lock()
+        lastCallbackAt = CACurrentMediaTime()
+        slotLock.unlock()
+    }
+
+    private func noteEngineStarted() {
+        slotLock.lock()
+        lastCallbackAt = CACurrentMediaTime()
+        slotLock.unlock()
+    }
+
+    private func callbacksStalled(for seconds: Double) -> Bool {
+        slotLock.lock()
+        let last = lastCallbackAt
+        slotLock.unlock()
+        if last <= 0 { return true }
+        return CACurrentMediaTime() - last > seconds
+    }
+
+    private func startSilenceWatch() {
+        stopSilenceWatch()
+        let timer = DispatchSource.makeTimerSource(queue: audioQueue)
+        timer.schedule(deadline: .now() + 1, repeating: 1, leeway: .milliseconds(200))
+        timer.setEventHandler { [weak self] in
+            self?.resumeIfSilent()
+        }
+        silenceWatch = timer
+        timer.resume()
+    }
+
+    private func stopSilenceWatch() {
+        silenceWatch?.cancel()
+        silenceWatch = nil
+    }
+
+    /// Session stays active across the lock screen. Background audio keeps the
+    /// process, and the Go server with it, only while this session is running.
+    func keepSessionActive() {
+        audioQueue.async { [weak self] in
+            guard let self, self.running else { return }
+            try? AVAudioSession.sharedInstance().setActive(true)
+        }
+    }
+
+    /// Same rebuild a USB unplug uses, when the sink has stopped or the engine
+    /// has stopped. Safe to call from the main thread or `audioQueue`.
+    func resumeIfSilent() {
+        let work = { [weak self] in
+            guard let self, self.running, !self.rebuilding else { return }
+            let dead = !self.engine.isRunning
+            let stalled = self.callbacksStalled(for: 1)
+            guard dead || stalled else { return }
+            try? AVAudioSession.sharedInstance().setActive(true)
+            self.enqueueRebuild(force: true)
+        }
+        if DispatchQueue.getSpecific(key: Self.queueKey) != nil {
+            work()
+        } else {
+            audioQueue.async(execute: work)
+        }
     }
 
     private func startCaptureWorker() {
@@ -1460,7 +1543,10 @@ final class AudioCapture {
             queue: nil
         ) { [weak self] _ in
             self?.audioQueue.async {
-                guard let self, self.running, !self.engine.isRunning else { return }
+                guard let self, self.running, !self.rebuilding, !self.suppressRoute else { return }
+                // A lock often reconfigures the graph and leaves isRunning true
+                // with no sink callbacks. A healthy graph still delivers every 20 ms.
+                if self.engine.isRunning, !self.callbacksStalled(for: 0.5) { return }
                 self.enqueueRebuild(force: true)
             }
         })
@@ -1530,7 +1616,10 @@ final class AudioCapture {
             #if DEBUG
             log.info("interruption ended, should resume \(options.contains(.shouldResume), privacy: .public)")
             #endif
+            // Resume a broadcast even when iOS omits shouldResume. The lock
+            // screen and some phone-call endings do that, then leave the sink dead.
             clearInterruption = true
+            try? AVAudioSession.sharedInstance().setActive(true)
             enqueueRebuild(force: true)
         @unknown default:
             break
@@ -1561,7 +1650,9 @@ final class AudioCapture {
             }
             guard self.running else { return }
             switch reason {
-            case .newDeviceAvailable, .oldDeviceUnavailable, .override:
+            case .newDeviceAvailable, .oldDeviceUnavailable, .override,
+                 .categoryChange, .wakeFromSleep, .routeConfigurationChange,
+                 .noSuitableRouteForCategory:
                 #if DEBUG
                 self.log.info("route changed: \(String(describing: reason), privacy: .public)")
                 #endif
@@ -1604,6 +1695,7 @@ final class AudioCapture {
             try configureSession()
             try installTap()
             try startEngine()
+            self.noteEngineStarted()
             failedRebuilds = 0
             reapplyBoost()
             reportInput()
@@ -1709,9 +1801,9 @@ final class AudioCapture {
         if !running {
             engine.stop()
             engine.reset()
+            converter = nil
+            targetFormat = nil
         }
-        converter = nil
-        targetFormat = nil
         if deactivate && !running {
             try? AVAudioSession.sharedInstance().setActive(false, options: [.notifyOthersOnDeactivation])
             prepareRouteForReading()

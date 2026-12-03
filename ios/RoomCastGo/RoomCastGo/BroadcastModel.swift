@@ -267,7 +267,13 @@ final class BroadcastModel: ObservableObject {
     func noteSceneActive(_ active: Bool) {
         foreground = active
         if !active {
+            // The lock screen is not a stop. Preview is idle-only. A live
+            // engine stays up, and the session stays active so iOS keeps the
+            // process (and the broadcast) in the background.
             capture.stopPreview()
+            if isOnAir {
+                capture.keepSessionActive()
+            }
             if phase == .idle {
                 level = 0
                 clipping = false
@@ -275,6 +281,9 @@ final class BroadcastModel: ObservableObject {
         }
         if active {
             capture.refreshRoute()
+            if isOnAir {
+                capture.resumeIfSilent()
+            }
             micAccess = AVAudioApplication.shared.recordPermission
             syncPreview()
             Task { await self.store.refreshEntitlement() }
