@@ -132,10 +132,12 @@ final class AudioCapture {
     private var lastCallbackReturn: UInt64 = 0
     private var legacyTap = false
     private var captureIsSink = false
-    /// Input frames advanced per output frame. Below 1 stretches a slow device
-    /// so the listener still receives 50 Opus frames per wall-clock second.
-    private var lockStep = 1.0
-    private var lockRate = 48_000.0
+    /// Output frames per input frame. `48000 / measuredHz`, so a source that
+    /// delivers about 46.6 kHz of mach time is lengthened (ratio about 1.04)
+    /// and the encoder still emits 50 Opus frames per wall second.
+    private var stretch = 1.0
+    /// Smoothed delivered frames per mach second. Same quantity as `ppm`.
+    private var measuredHz = 48_000.0
     private var lockPhase: Float = 1
     private var lockPrevL: Float = 0
     private var lockPrevR: Float = 0
@@ -182,6 +184,10 @@ final class AudioCapture {
     private var dbgIdleSpans = 0
     private var dbgLateSum = 0.0
     private var dbgLateSpans = 0
+    private var dbgOutFrames = 0
+    private var dbgLastSample = 0.0
+    private var dbgSampleSum = 0.0
+    private var dbgSampleSpans = 0
     private var dbgDiscardBase = 0
     private var dbgSessionHz = 0.0
     private var dbgIO = 0.0
@@ -741,8 +747,8 @@ final class AudioCapture {
         slotLock.unlock()
         captureIsSink = false
         lastCallbackReturn = 0
-        lockStep = 1
-        lockRate = 48_000
+        stretch = 1
+        measuredHz = 48_000
         lockPhase = 1
         lockPrevL = 0
         lockPrevR = 0
@@ -867,12 +873,10 @@ final class AudioCapture {
         return Double(ticks) * Double(timebase.numer) / Double(timebase.denom) / 1_000_000_000
     }
 
-    /// `ppm` is samples against mach time at callback entry (arrival, including a
-    /// late render thread). `hostppm` is the same samples against `mHostTime`
-    /// (the HAL clock). A late callback makes ppm negative while hostppm stays
-    /// near zero. A slow device clock moves both. The resampler follows arrival
-    /// rate either way, and ignores gaps outside 8–40 ms so a stall does not
-    /// yank the ratio.
+    /// `ppm` is delivered frames against mach time. `hostppm` is the same frames
+    /// against `mHostTime`. `mSampleTime` is not used for either: on build 11 it
+    /// advanced at a nominal 48 kHz while each 20.6 ms tick only carried 960
+    /// frames, so hostppm sat near 0. The stretch is `48000 / measuredHz`.
     private func observeClock(_ stamp: CaptureStamp) {
         let now = stamp.entered
         if !clockHave {
@@ -886,29 +890,37 @@ final class AudioCapture {
         }
         clockFrames += stamp.frames
         let wall = machSeconds(now &- clockOrigin)
-        if wall >= 10, clockFrames > 0 {
+        if wall >= 1, clockFrames > 0 {
             let hz = Double(clockFrames) / wall
-            clockPpm = (hz - 48_000) / 48_000 * 1_000_000
-            if stamp.host > clockHostOrigin, stamp.sample > clockSampleOrigin {
-                let hostWall = machSeconds(stamp.host &- clockHostOrigin)
-                let produced = stamp.sample - clockSampleOrigin
-                if hostWall > 1, produced > 0 {
-                    clockHostPpm = (produced / hostWall - 48_000) / 48_000 * 1_000_000
+            if wall >= 10 {
+                clockPpm = (hz - 48_000) / 48_000 * 1_000_000
+                if stamp.host > clockHostOrigin {
+                    let hostWall = machSeconds(stamp.host &- clockHostOrigin)
+                    if hostWall > 1 {
+                        let hostHz = Double(clockFrames) / hostWall
+                        clockHostPpm = (hostHz - 48_000) / 48_000 * 1_000_000
+                    }
                 }
+                clockOrigin = now
+                clockFrames = 0
+                clockHostOrigin = stamp.host
+                clockSampleOrigin = stamp.sample
             }
-            clockOrigin = now
-            clockFrames = 0
-            clockHostOrigin = stamp.host
-            clockSampleOrigin = stamp.sample
+            // The window average is the same count as ppm. Fold it in so a
+            // per-callback reciprocal cannot settle on the other side of 1.
+            measuredHz += (hz - measuredHz) * 0.15
         }
         let gap = machSeconds(now &- clockLast)
         clockLast = now
-        if gap > 0.008, gap < 0.04, stamp.frames > 0 {
+        if gap > 0.005, gap < 0.080, stamp.frames > 0 {
             let instant = Double(stamp.frames) / gap
             let alpha = 1 - exp(-gap / 3)
-            lockRate += (instant - lockRate) * alpha
-            let target = min(1.08, max(0.92, lockRate / 48_000))
-            lockStep += (target - lockStep) * 0.02
+            measuredHz += (instant - measuredHz) * alpha
+        }
+        if measuredHz > 1_000 {
+            let want = min(1.08, max(0.92, 48_000 / measuredHz))
+            let beta = 1 - exp(-max(gap, 0.02) / 1)
+            stretch += (want - stretch) * beta
         }
         if stamp.host > 0, now >= stamp.host {
             let late = machSeconds(now &- stamp.host) * 1000
@@ -1053,16 +1065,17 @@ final class AudioCapture {
         return true
     }
 
-    /// One input frame in, zero or more output frames out. `step` is input frames
-    /// per output frame, so a slow device (step < 1) is stretched smoothly.
-    private func feed(_ left: Float, _ right: Float, step: Float, emit: (Float, Float) -> Void) {
-        let safe = max(step, 0.05)
+    /// One input frame in, `stretch` output frames out. The phase step is input
+    /// frames per output frame, the reciprocal of the stretch, so a measured
+    /// 46.6 kHz (stretch about 1.04) emits more samples than it consumes.
+    private func feed(_ left: Float, _ right: Float, emit: (Float, Float) -> Void) {
+        let step = Float(1 / max(stretch, 0.5))
         while lockPhase < 1 {
             emit(
                 lockPrevL + (left - lockPrevL) * lockPhase,
                 lockPrevR + (right - lockPrevR) * lockPhase
             )
-            lockPhase += safe
+            lockPhase += step
         }
         lockPhase -= 1
         lockPrevL = left
@@ -1074,7 +1087,6 @@ final class AudioCapture {
         let count = Int(output.frameLength)
         let srcCh = Int(output.format.channelCount)
         guard count > 0, srcCh > 0 else { return }
-        let step = Float(lockStep)
         let frameCount = OpusEncoderBox.frameSamples
         if channels >= 2 {
             let leftCount = max(1, (srcCh + 1) / 2)
@@ -1091,9 +1103,12 @@ final class AudioCapture {
                     for channel in leftCount..<srcCh { right += src[channel][index] }
                     right /= Float(max(1, rightCount))
                 }
-                feed(left, right, step: step) { outL, outR in
+                feed(left, right) { outL, outR in
                     pending.append(outL)
                     pending.append(outR)
+                    #if DEBUG
+                    self.dbgOutFrames += 1
+                    #endif
                 }
             }
             if pending.count > 96_000 {
@@ -1115,8 +1130,11 @@ final class AudioCapture {
                 var sum: Float = 0
                 for channel in 0..<srcCh { sum += src[channel][index] }
                 let mixed = sum * scale
-                feed(mixed, mixed, step: step) { outL, _ in
+                feed(mixed, mixed) { outL, _ in
                     pending.append(outL)
+                    #if DEBUG
+                    self.dbgOutFrames += 1
+                    #endif
                 }
             }
             if pending.count > 48_000 {
@@ -1301,6 +1319,7 @@ final class AudioCapture {
             dbgHaveStamp = true
             dbgLastMach = stamp.entered
             dbgLastHost = stamp.host
+            dbgLastSample = stamp.sample
             dbgMinFrames = frames
             dbgMaxFrames = frames
             dbgInFrames = 0
@@ -1313,6 +1332,9 @@ final class AudioCapture {
             dbgIdleSpans = 0
             dbgLateSum = 0
             dbgLateSpans = 0
+            dbgOutFrames = 0
+            dbgSampleSum = 0
+            dbgSampleSpans = 0
             dbgDiscardBase = framesDiscarded
             paceLock.lock()
             dbgOpus = 0
@@ -1327,6 +1349,11 @@ final class AudioCapture {
             dbgHostSpans += 1
         }
         dbgLastHost = stamp.host
+        if stamp.sample > dbgLastSample {
+            dbgSampleSum += stamp.sample - dbgLastSample
+            dbgSampleSpans += 1
+        }
+        dbgLastSample = stamp.sample
         dbgCostSum += machSeconds(stamp.spent)
         if stamp.sinceReturn > 0 {
             dbgIdleSum += machSeconds(stamp.sinceReturn)
@@ -1361,6 +1388,8 @@ final class AudioCapture {
         let costUs = dbgCostSum / Double(callbacks) * 1_000_000
         let idleMs = dbgIdleSpans > 0 ? dbgIdleSum / Double(dbgIdleSpans) * 1000 : 0
         let lateMs = dbgLateSpans > 0 ? dbgLateSum / Double(dbgLateSpans) * 1000 : clockLateMs
+        let outPerSec = wall > 0 ? Double(dbgOutFrames) / 960.0 / wall : 0
+        let sampleDelta = dbgSampleSpans > 0 ? dbgSampleSum / Double(dbgSampleSpans) : 0
         let discarded = framesDiscarded - dbgDiscardBase
         let pendingCount = pending.count
         dbgCallbacks = 0
@@ -1373,6 +1402,9 @@ final class AudioCapture {
         dbgIdleSpans = 0
         dbgLateSum = 0
         dbgLateSpans = 0
+        dbgOutFrames = 0
+        dbgSampleSum = 0
+        dbgSampleSpans = 0
         dbgMinFrames = frames
         dbgMaxFrames = frames
         dbgDiscardBase = framesDiscarded
@@ -1380,10 +1412,10 @@ final class AudioCapture {
         let audioMin = Double(minFrames) / hz * 1000
         let audioMax = Double(maxFrames) / hz * 1000
         let wallMs = wall / Double(callbacks) * 1000
-        let ratio = lockStep > 0 ? 1 / lockStep : 1
         let line = String(
-            format: "opus/s %.1f  cb/s %.1f  audio %.1f–%.1f ms  fr %d–%d  wall %.1f ms  host %.1f ms  ppm %.0f  hostppm %.0f  late %.2f  idle %.1f  cost %.0fus  ratio %.3f  over %d  q %d  src %@  disc %d  pend %d | sess %.0f  io %.0f ms  in %.0f  out %.0f  tap %.0f  conv %.0f>%.0f",
+            format: "opus/s %.1f  out/s %.1f  cb/s %.1f  audio %.1f–%.1f ms  fr %d–%d  wall %.1f ms  host %.1f ms  ppm %.0f  hostppm %.0f  dsmp %.0f  late %.2f  idle %.1f  cost %.0fus  ratio %.3f  over %d  q %d  src %@  disc %d  pend %d | sess %.0f  io %.0f ms  in %.0f  out %.0f  tap %.0f  conv %.0f>%.0f",
             Double(opus) / wall,
+            outPerSec,
             Double(callbacks) / wall,
             audioMin,
             audioMax,
@@ -1393,10 +1425,11 @@ final class AudioCapture {
             hostMs,
             clockPpm,
             clockHostPpm,
+            sampleDelta,
             lateMs,
             idleMs,
             costUs,
-            ratio,
+            stretch,
             over,
             maxQueue,
             dbgPath,
