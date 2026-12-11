@@ -1114,22 +1114,28 @@ struct SettingsTab: View {
     .helperText()
     Toggle("Launch at login", isOn: loginBinding)
     Toggle("Start broadcasting when the app opens", isOn: autoStartBinding)
+#if !APPSTORE
     Toggle("Share usage statistics", isOn: shareUsageBinding)
     Text(
       "Sends an anonymous ID, app version and launch dates to help the developer. No personal data."
     )
     .helperText()
+#endif
     if let message = model.loginItemMessage {
       Text(message)
         .helperText()
         .foregroundStyle(.orange)
     }
+#if !APPSTORE
     TintedPushButton("Check for Updates") { model.checkForUpdates() }
       .disabled(model.updateCheck == .checking)
     Text("Looks for a newer RoomCast when you ask. Nothing is installed automatically.")
       .helperText()
     updateCheckStatus
+#endif
   }
+
+#if !APPSTORE
 
   @ViewBuilder
   private var updateCheckStatus: some View {
@@ -1162,6 +1168,7 @@ struct SettingsTab: View {
         .foregroundStyle(.orange)
     }
   }
+#endif
 
   @ViewBuilder
   private var advancedFields: some View {
@@ -1270,11 +1277,13 @@ struct SettingsTab: View {
       get: { model.settings.startWhenAppOpens },
       set: { value in model.mutate { $0.startWhenAppOpens = value } })
   }
+#if !APPSTORE
   private var shareUsageBinding: Binding<Bool> {
     Binding(
       get: { model.settings.shareUsageStatistics },
       set: { value in model.mutate { $0.shareUsageStatistics = value } })
   }
+#endif
   private var iceText: Binding<String> { numberText(\.icePort) }
   private var styleBinding: Binding<URLStyle> {
     Binding(
@@ -1380,8 +1389,12 @@ private enum SettingsPane: String, CaseIterable, Identifiable, Hashable {
     case .poster:
       return "Wi-Fi details printed on the QR poster so guests can join and listen."
     case .general:
+#if APPSTORE
+      return "Keep the Mac awake, launch at login, and start broadcasting automatically."
+#else
       return "Keep the Mac awake, launch at login, and start broadcasting automatically. "
         + "Share usage statistics, and check for updates."
+#endif
     case .advanced:
       return "Ports, listener limits, logging, and custom bitrate for organisers who need them."
     }

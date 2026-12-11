@@ -1,3 +1,5 @@
+// Update check and usage reports. Not compiled into the Mac App Store build (APPSTORE).
+#if !APPSTORE
 import Foundation
 import PublicEarFiCore
 
@@ -112,3 +114,4 @@ enum UpdateChecker {
     }
   }
 }
+#endif

@@ -1,6 +1,7 @@
 import AppKit
 import CoreImage
 import Foundation
+import IOKit.ps
 import IOKit.pwr_mgt
 import ServiceManagement
 
@@ -72,22 +73,13 @@ final class SleepAssertion {
 }
 
 enum PowerStatus {
+  /// True when the Mac is running on battery. Reads IOKit power sources, which
+  /// works inside the App Sandbox (no /usr/bin/pmset).
   static func runningOnBattery() -> Bool {
-    let process = Process()
-    process.executableURL = URL(fileURLWithPath: "/usr/bin/pmset")
-    process.arguments = ["-g", "batt"]
-    let pipe = Pipe()
-    process.standardOutput = pipe
-    process.standardError = FileHandle.nullDevice
-    do {
-      try process.run()
-    } catch {
-      return false
-    }
-    process.waitUntilExit()
-    let data = pipe.fileHandleForReading.readDataToEndOfFile()
-    let text = String(data: data, encoding: .utf8) ?? ""
-    return text.contains("Battery Power")
+    guard let info = IOPSCopyPowerSourcesInfo()?.takeRetainedValue(),
+      let source = IOPSGetProvidingPowerSourceType(info)?.takeUnretainedValue()
+    else { return false }
+    return (source as String) == kIOPSBatteryPowerValue
   }
 }
 

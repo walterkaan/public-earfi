@@ -24,8 +24,23 @@ sign_one() {
   codesign "${args[@]}" "$target"
 }
 
-sign_one "$APP/Contents/Helpers/ffmpeg" "channel.roomcast.app.ffmpeg" "$ROOT/scripts/ffmpeg.entitlements"
-sign_one "$APP/Contents/Helpers/mediamtx" "channel.roomcast.app.mediamtx" "$ROOT/scripts/mediamtx.entitlements"
-sign_one "$APP" "channel.roomcast.app" "$ROOT/Sources/PublicEarFi/PublicEarFi.entitlements"
+# APPSTORE=1: sandboxed variant. Helpers get app-sandbox + inherit only. Ad-hoc
+# signing ("-") still applies these, so a local sandbox test needs no certificates.
+# The packaging script passes APPSTORE_APP_ENTITLEMENTS with the team ID keys added.
+if [[ "${APPSTORE:-}" == "1" ]]; then
+  BUNDLE_ID="${APPSTORE_BUNDLE_ID:-channel.roomcast.mac}"
+  FFMPEG_ENT="$ROOT/scripts/appstore-helper.entitlements"
+  MEDIAMTX_ENT="$ROOT/scripts/appstore-helper.entitlements"
+  APP_ENT="${APPSTORE_APP_ENTITLEMENTS:-$ROOT/scripts/appstore-app.entitlements}"
+else
+  BUNDLE_ID="channel.roomcast.app"
+  FFMPEG_ENT="$ROOT/scripts/ffmpeg.entitlements"
+  MEDIAMTX_ENT="$ROOT/scripts/mediamtx.entitlements"
+  APP_ENT="$ROOT/Sources/PublicEarFi/PublicEarFi.entitlements"
+fi
+
+sign_one "$APP/Contents/Helpers/ffmpeg" "$BUNDLE_ID.ffmpeg" "$FFMPEG_ENT"
+sign_one "$APP/Contents/Helpers/mediamtx" "$BUNDLE_ID.mediamtx" "$MEDIAMTX_ENT"
+sign_one "$APP" "$BUNDLE_ID" "$APP_ENT"
 codesign --verify --deep --strict --verbose=2 "$APP"
 echo "Signature verified"
