@@ -24,7 +24,7 @@ APP_IDENTITY="${APPSTORE_APP_IDENTITY:-Apple Distribution: Walter Kaan (6G2V545X
 # Older portals call this "3rd Party Mac Developer Installer"; newer ones
 # call it "Mac Installer Distribution". Run: security find-identity -v
 # and set APPSTORE_INSTALLER_IDENTITY to the exact name if this default fails.
-INSTALLER_IDENTITY="${APPSTORE_INSTALLER_IDENTITY:-Mac Installer Distribution: Walter Kaan (6G2V545X95)}"
+INSTALLER_IDENTITY="${APPSTORE_INSTALLER_IDENTITY:-3rd Party Mac Developer Installer: Walter Kaan (6G2V545X95)}"
 PROFILE="${APPSTORE_PROFILE:-}"
 
 if [[ -z "$PROFILE" || ! -f "$PROFILE" ]]; then
