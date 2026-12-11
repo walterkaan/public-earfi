@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+<defs>
+ <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#152033"/><stop offset="1" stop-color="#0B1220"/></linearGradient>
+ <clipPath id="sq"><rect width="1024" height="1024" rx="228"/></clipPath>
+</defs>
+<g clip-path="url(#sq)">
+<rect width="1024" height="1024" fill="url(#bg)"/>
+<g fill="none" stroke-width="56" stroke-linecap="round" stroke-linejoin="round">
+ <path d="M512 140 L880 444 Q898 459 876 474 L742 487 Q708 490 708 524 L708 656 Q708 690 742 690 L826 690 Q860 690 860 724 L860 840 Q860 873 826 873 L249 873 Q215 873 215 840 L215 524 Q215 490 181 487 L147 474 Q125 459 143 444 Z" stroke="#F3EEE4"/>
+ <g stroke="#C6A868" stroke-width="48">
+  <path d="M352 444 A196 196 0 0 1 672 444"/>
+  <path d="M404 480 A130 130 0 0 1 620 480"/>
+  <path d="M456 512 A70 70 0 0 1 568 512"/>
+ </g>
+ <path d="M392 724 A120 124 0 0 1 632 724" stroke="#F3EEE4"/>
+</g>
+<g fill="#F3EEE4">
+ <rect x="338" y="690" width="112" height="132" rx="46"/>
+ <rect x="574" y="690" width="112" height="132" rx="46"/>
+</g>
+</g>
+</svg>

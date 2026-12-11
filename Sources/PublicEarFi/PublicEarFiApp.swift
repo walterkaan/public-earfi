@@ -20,11 +20,10 @@ struct PublicEarFiApp: App {
     WindowGroup("RoomCast", id: "main") {
       RootView()
         .environmentObject(model)
-        .frame(minWidth: 520, minHeight: 820)
-        .preferredColorScheme(.dark)
+        .roomCastThemed()
         .background(MainWindowLifecycle(model: model, appDelegate: appDelegate))
     }
-    .defaultSize(width: 560, height: 900)
+    .windowResizability(.contentSize)
     .commands {
       AppMenus(model: model)
     }
@@ -34,9 +33,9 @@ struct PublicEarFiApp: App {
     Settings {
       SettingsTab()
         .environmentObject(model)
+        .roomCastThemed()
         .frame(minWidth: 720, minHeight: 480)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .preferredColorScheme(.dark)
     }
     .defaultSize(width: 900, height: 620)
     .windowResizability(.contentMinSize)
@@ -44,8 +43,8 @@ struct PublicEarFiApp: App {
     Window("Poster", id: "poster") {
       PosterTab()
         .environmentObject(model)
+        .roomCastThemed()
         .frame(minWidth: 860, minHeight: 640)
-        .preferredColorScheme(.dark)
     }
     .defaultSize(width: 980, height: 720)
 

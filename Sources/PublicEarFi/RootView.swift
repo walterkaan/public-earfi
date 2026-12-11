@@ -4,35 +4,45 @@ import SwiftUI
 
 struct RootView: View {
   @EnvironmentObject private var model: AppModel
+  @Environment(\.roomCastTheme) private var theme
 
   var body: some View {
     ZStack {
-      BroadcastBackdrop(live: model.isBroadcasting, level: model.levelFraction)
-        .ignoresSafeArea()
+      if theme.showsBackdrop {
+        BroadcastBackdrop(live: model.isBroadcasting, level: model.levelFraction)
+          .ignoresSafeArea()
+      } else {
+        theme.window.ignoresSafeArea()
+      }
       VStack(spacing: 0) {
-        // Hero stays in this band and in the outer margin. The plate below
-        // is opaque, so the animation does not show between the cards.
-        Color.clear
-          .frame(height: 36)
-          .accessibilityHidden(true)
+        // Disco: hero stays in this band and in the outer margin. The plate
+        // below is opaque, so the animation does not show between the cards.
+        if theme.showsBackdrop {
+          Color.clear
+            .frame(height: 36)
+            .accessibilityHidden(true)
+        }
         RunningTab()
           .padding(.horizontal, 14)
+          .padding(.top, theme.showsBackdrop ? 0 : 14)
           .padding(.bottom, 12)
-          .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-          .background(AppChrome.window)
+          .frame(maxWidth: .infinity, alignment: .top)
+          .background(theme.window)
       }
       .padding(.horizontal, 20)
       .padding(.bottom, 16)
     }
-    .frame(maxWidth: .infinity, maxHeight: .infinity)
+    // Ideal height follows the cards; the window is sized to its content.
+    .frame(width: 560)
+    .fixedSize(horizontal: false, vertical: true)
     .navigationTitle("RoomCast")
     .background {
       // Zero size so this AppKit view cannot paint over the hero.
-      MainWindowTitle(title: "RoomCast")
+      MainWindowTitle(title: "RoomCast", windowColor: theme.windowNS)
         .frame(width: 0, height: 0)
     }
-    .preferredColorScheme(.dark)
-    .toolbarBackground(AppChrome.window, for: .windowToolbar)
+    .toolbarBackground(theme.window, for: .windowToolbar)
+    .modifier(StandardTextColor(theme: theme))
     .onAppear { model.onAppear() }
     .sheet(isPresented: $model.showWhy) { WhySheet() }
     .sheet(isPresented: $model.showQR) { QRSheet() }
@@ -50,9 +60,10 @@ struct RootView: View {
 /// Solid navy card on every macOS version, including Reduce Transparency.
 /// The hero stays in the window margin, not inside or between these cards.
 struct Card<Content: View>: View {
-  var borderColor: Color = AppChrome.cardBorder
+  var borderColor: Color?
   var borderWidth: CGFloat = 1
   @ViewBuilder var content: () -> Content
+  @Environment(\.roomCastTheme) private var theme
 
   var body: some View {
     VStack(alignment: .leading, spacing: 8) {
@@ -60,11 +71,11 @@ struct Card<Content: View>: View {
     }
     .padding(12)
     .frame(maxWidth: .infinity, alignment: .leading)
-    .background(AppChrome.card)
-    .clipShape(RoundedRectangle(cornerRadius: 8))
+    .background(theme.card)
+    .clipShape(RoundedRectangle(cornerRadius: theme.cardRadius))
     .overlay(
-      RoundedRectangle(cornerRadius: 8)
-        .stroke(borderColor, lineWidth: borderWidth)
+      RoundedRectangle(cornerRadius: theme.cardRadius)
+        .stroke(borderColor ?? theme.cardBorder, lineWidth: borderWidth)
     )
   }
 }
@@ -73,28 +84,33 @@ struct Card<Content: View>: View {
 /// title bar of a plain window group.
 private struct MainWindowTitle: NSViewRepresentable {
   var title: String
+  var windowColor: NSColor
 
   func makeNSView(context: Context) -> TitleView {
     let view = TitleView()
     view.title = title
+    view.windowColor = windowColor
     return view
   }
 
   func updateNSView(_ view: TitleView, context: Context) {
     view.title = title
+    view.windowColor = windowColor
     view.window?.title = title
+    view.window?.backgroundColor = windowColor
   }
 }
 
 private final class TitleView: NSView {
   var title = ""
+  var windowColor = AppChrome.windowNSColor
 
   override var isOpaque: Bool { false }
 
   override func viewDidMoveToWindow() {
     super.viewDidMoveToWindow()
     window?.title = title
-    window?.backgroundColor = AppChrome.windowNSColor
+    window?.backgroundColor = windowColor
   }
 }
 
@@ -123,29 +139,40 @@ enum AppChrome {
   static let heroOpacity = 0.72
 }
 
-extension View {
-  /// 13 pt on navy, above the 4.5:1 contrast floor.
-  func helperText() -> some View {
-    font(.system(size: 13))
-      .foregroundStyle(AppChrome.helper)
+private struct HelperTextStyle: ViewModifier {
+  @Environment(\.roomCastTheme) private var theme
+
+  func body(content: Content) -> some View {
+    content
+      .font(.system(size: 13))
+      .foregroundStyle(theme.helper)
       .fixedSize(horizontal: false, vertical: true)
+  }
+}
+
+extension View {
+  /// 13 pt secondary text. In Disco it is above the 4.5:1 contrast floor on navy.
+  func helperText() -> some View {
+    modifier(HelperTextStyle())
   }
 }
 
 struct SectionLabel: View {
   var text: LocalizedStringKey
+  @Environment(\.roomCastTheme) private var theme
 
   var body: some View {
     Text(text)
-      .textCase(.uppercase)
+      .textCase(theme.uppercaseHeadings ? .uppercase : nil)
       .font(.system(size: 13, weight: .semibold))
-      .foregroundStyle(AppChrome.heading)
-      .tracking(0.6)
+      .foregroundStyle(theme.heading)
+      .tracking(theme.headingTracking)
   }
 }
 
 struct RunningTab: View {
   @EnvironmentObject private var model: AppModel
+  @Environment(\.roomCastTheme) private var theme
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @State private var linkCopied = false
   @State private var copyReset: Task<Void, Never>?
@@ -154,7 +181,7 @@ struct RunningTab: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 12) {
       Card(
-        borderColor: isLive ? statusColor : AppChrome.cardBorder,
+        borderColor: isLive ? statusColor : theme.cardBorder,
         borderWidth: isLive ? 1.5 : 1
       ) {
         HStack(spacing: 10) {
@@ -199,7 +226,7 @@ struct RunningTab: View {
           )
           Text(levelText)
             .helperText()
-            .foregroundStyle(meterNoSignal ? AppChrome.helper.opacity(0.45) : AppChrome.helper)
+            .foregroundStyle(meterNoSignal ? theme.helper.opacity(0.45) : theme.helper)
             .frame(width: 64, alignment: .trailing)
         }
         .accessibilityElement(children: .ignore)
@@ -211,7 +238,7 @@ struct RunningTab: View {
             .helperText()
             .frame(width: 90, alignment: .leading)
           Slider(value: gainBinding, in: InputGain.minimumDB...InputGain.maximumDB)
-            .tint(AppChrome.heading)
+            .tint(theme.sliderTint)
             .overlay(SliderDoubleClick { model.setInputGain(InputGain.defaultDB) })
           Text(InputGain.label(model.settings.inputGainDB))
             .helperText()
@@ -249,10 +276,10 @@ struct RunningTab: View {
           if isLive {
             Text("Live")
               .font(.system(size: 12, weight: .bold))
-              .foregroundStyle(AppChrome.window)
+              .foregroundStyle(theme.onLive)
               .padding(.horizontal, 8)
               .padding(.vertical, 2)
-              .background(Capsule().fill(AppChrome.heading))
+              .background(Capsule().fill(theme.live))
           }
           Spacer(minLength: 0)
         }
@@ -278,8 +305,11 @@ struct RunningTab: View {
                   .helperText()
                   .textSelection(.enabled)
               }
-              TintedPushButton(linkCopied ? "Copied" : "Copy link") { copyListenerLink() }
-                .disabled(model.listenerURL == nil)
+              HStack {
+                Spacer(minLength: 0)
+                TintedPushButton(linkCopied ? "Copied" : "Copy link") { copyListenerLink() }
+                  .disabled(model.listenerURL == nil)
+              }
               if model.settings.urlStyle == .localHostname {
                 Text("Some Android phones can't open .local addresses.")
                   .helperText()
@@ -292,33 +322,37 @@ struct RunningTab: View {
               .font(.system(size: 13, weight: .semibold))
               .multilineTextAlignment(.center)
               .padding(10)
-              .background(AppChrome.card.opacity(0.94))
+              .background(theme.card.opacity(0.94))
               .clipShape(RoundedRectangle(cornerRadius: 8))
               .overlay(
-                RoundedRectangle(cornerRadius: 8).stroke(AppChrome.heading.opacity(0.45))
+                RoundedRectangle(cornerRadius: 8).stroke(theme.hintBorder)
               )
               .allowsHitTesting(false)
           }
         }
         HStack {
+          Spacer(minLength: 0)
           TintedPushButton("Open PDF QR Poster", textColor: .white) {
             model.openQuickPosterPDF()
           }
           .disabled(model.listenerURL == nil)
           .help("Save a PDF of the QR poster and open it. Print that PDF yourself.")
-          Spacer(minLength: 0)
         }
         if model.rankedNetworks.count > 1 {
-          Picker("Address", selection: addressBinding) {
-            Text("Auto").tag(nil as String?)
-            ForEach(model.rankedNetworks) { candidate in
-              Text("\(candidate.name) \(candidate.address)").tag(Optional(candidate.address))
+          HStack {
+            Spacer(minLength: 0)
+            Picker("Address", selection: addressBinding) {
+              Text("Auto").tag(nil as String?)
+              ForEach(model.rankedNetworks) { candidate in
+                Text("\(candidate.name) \(candidate.address)").tag(Optional(candidate.address))
+              }
             }
+            .frame(maxWidth: 280)
           }
-          .frame(maxWidth: 280)
         }
-        VStack(alignment: .leading, spacing: 0) {
+        HStack(alignment: .firstTextBaseline) {
           SectionLabel(text: "Listening now")
+          Spacer(minLength: 0)
           Text("\(model.listeners)")
             .font(.system(size: 32, weight: .bold))
         }
@@ -330,14 +364,17 @@ struct RunningTab: View {
 
       Card {
         SectionLabel(text: "Support RoomCast")
-        SupportLinks()
+        HStack {
+          Spacer(minLength: 0)
+          SupportLinks()
+        }
         SectionLabel(text: "Help")
           .padding(.top, 10)
         HStack(spacing: 10) {
+          Spacer(minLength: 0)
           TintedPushButton("Getting Started") { model.reopenGettingStarted() }
           TintedPushButton("FAQ") { model.openFAQ() }
           TintedPushButton("Troubleshooting") { model.openTroubleshooting() }
-          Spacer(minLength: 0)
         }
         .padding(.top, 4)
       }
@@ -355,7 +392,9 @@ struct RunningTab: View {
   }
 
   private var sourceButton: some View {
-    TintedPushButton("Change Sound Source") { model.openSettings() }
+    HStack {
+      Spacer(minLength: 0)
+      TintedPushButton("Change Sound Source") { model.openSettings() }
       .disabled(sourceLocked)
       .help(
         sourceLocked
@@ -369,12 +408,21 @@ struct RunningTab: View {
             .help("Stop broadcasting to change source")
         }
       }
+    }
   }
 
   private var statusDot: some View {
     Circle()
       .fill(statusColor)
       .frame(width: 10, height: 10)
+      .overlay {
+        // Standard: brass ring around the red live dot.
+        if isLive, let ring = theme.liveRing {
+          Circle()
+            .stroke(ring, lineWidth: 1.5)
+            .padding(-2.5)
+        }
+      }
       .overlay {
         if shouldPulse && !reduceMotion {
           Circle()
@@ -455,11 +503,11 @@ struct RunningTab: View {
     case .stopped:
       return Color.gray
     case .live:
-      return AppChrome.heading
+      return theme.live
     case .starting:
-      return AppChrome.primary
+      return theme.accent
     default:
-      return AppChrome.primary
+      return theme.accent
     }
   }
 
@@ -545,9 +593,7 @@ struct SupportLinks: View {
       TintedLinkButton("Patreon", destination: AppLinks.patreon, showsHeart: true)
       TintedLinkButton(
         "Buy Me a Coffee", destination: AppLinks.buyMeACoffee, showsHeart: true)
-      Spacer(minLength: 0)
     }
-    .frame(maxWidth: .infinity, alignment: .leading)
   }
 }
 
@@ -558,20 +604,30 @@ struct GreenPushButton: View {
   var fill: Color
   var action: () -> Void
 
+  private let usesDefaultFill: Bool
+  @Environment(\.roomCastTheme) private var theme
+
   init(
-    _ title: LocalizedStringKey, fill: Color = AppChrome.primary, action: @escaping () -> Void
+    _ title: LocalizedStringKey, fill: Color? = nil, action: @escaping () -> Void
   ) {
     self.title = title
-    self.fill = fill
+    self.fill = fill ?? AppChrome.primary
+    self.usesDefaultFill = fill == nil
     self.action = action
   }
 
   var body: some View {
-    Button(action: action) {
-      SolidGreenLabel(title: title, large: false, fill: fill)
+    if !theme.isDisco && usesDefaultFill {
+      Button(title, action: action)
+        .buttonStyle(
+          StandardProminentButtonStyle(fill: theme.accent, label: theme.onAccent))
+    } else {
+      Button(action: action) {
+        SolidGreenLabel(title: title, large: false, fill: fill)
+      }
+      .buttonStyle(.plain)
+      .modifier(DarkFocusRing())
     }
-    .buttonStyle(.plain)
-    .modifier(DarkFocusRing())
   }
 }
 
@@ -581,6 +637,7 @@ struct TintedPushButton: View {
   var tint: Color
   var textColor: Color?
   var action: () -> Void
+  @Environment(\.roomCastTheme) private var theme
 
   init(
     _ title: LocalizedStringKey,
@@ -597,11 +654,22 @@ struct TintedPushButton: View {
   }
 
   var body: some View {
-    Button(action: action) {
-      TintedLabel(title: title, systemImage: systemImage, tint: tint, textColor: textColor)
+    if theme.isDisco {
+      Button(action: action) {
+        TintedLabel(title: title, systemImage: systemImage, tint: tint, textColor: textColor)
+      }
+      .buttonStyle(.plain)
+      .modifier(DarkFocusRing())
+    } else {
+      Button(action: action) {
+        if let systemImage {
+          Label(title, systemImage: systemImage)
+        } else {
+          Text(title)
+        }
+      }
+      .buttonStyle(.bordered)
     }
-    .buttonStyle(.plain)
-    .modifier(DarkFocusRing())
   }
 }
 
@@ -609,6 +677,7 @@ struct TintedLinkButton: View {
   var title: LocalizedStringKey
   var destination: URL
   var showsHeart: Bool
+  @Environment(\.roomCastTheme) private var theme
 
   init(_ title: LocalizedStringKey, destination: URL, showsHeart: Bool = false) {
     self.title = title
@@ -617,15 +686,28 @@ struct TintedLinkButton: View {
   }
 
   var body: some View {
-    Link(destination: destination) {
-      TintedLabel(
-        title: title,
-        systemImage: showsHeart ? "heart.fill" : nil,
-        tint: AppChrome.support
-      )
+    if theme.isDisco {
+      Link(destination: destination) {
+        TintedLabel(
+          title: title,
+          systemImage: showsHeart ? "heart.fill" : nil,
+          tint: AppChrome.support
+        )
+      }
+      .buttonStyle(.plain)
+      .modifier(DarkFocusRing())
+    } else {
+      Button {
+        NSWorkspace.shared.open(destination)
+      } label: {
+        if showsHeart {
+          Label(title, systemImage: "heart.fill")
+        } else {
+          Text(title)
+        }
+      }
+      .buttonStyle(.bordered)
     }
-    .buttonStyle(.plain)
-    .modifier(DarkFocusRing())
   }
 }
 
@@ -636,29 +718,53 @@ struct BroadcastButton: View {
   var showsProgress: Bool
   var isDisabled: Bool = false
   var action: () -> Void
+  @Environment(\.roomCastTheme) private var theme
 
   var body: some View {
-    Button(action: action) {
-      HStack(spacing: 8) {
-        if showsProgress {
-          ProgressView().controlSize(.small)
+    if theme.isDisco {
+      Button(action: action) {
+        HStack(spacing: 8) {
+          if showsProgress {
+            ProgressView().controlSize(.small)
+          }
+          Text(title)
+            .font(.title2.bold())
+            .lineLimit(1)
         }
-        Text(title)
-          .font(.title2.bold())
-          .lineLimit(1)
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 12)
+        .foregroundStyle(.white)
+        .background(
+          isDisabled
+            ? Color.gray.opacity(0.5) : (isStop ? AppChrome.stopButton : AppChrome.primary)
+        )
+        .clipShape(RoundedRectangle(cornerRadius: 10))
+        .contentShape(RoundedRectangle(cornerRadius: 10))
       }
-      .frame(maxWidth: .infinity)
-      .padding(.vertical, 12)
-      .foregroundStyle(.white)
-      .background(
-        isDisabled ? Color.gray.opacity(0.5) : (isStop ? AppChrome.stopButton : AppChrome.primary)
+      .buttonStyle(.plain)
+      .disabled(isDisabled)
+      .modifier(DarkFocusRing())
+    } else {
+      Button(action: action) {
+        HStack(spacing: 8) {
+          if showsProgress {
+            ProgressView().controlSize(.small)
+          }
+          Text(title)
+            .font(.title3.weight(.semibold))
+            .lineLimit(1)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 4)
+      }
+      .buttonStyle(
+        StandardProminentButtonStyle(
+          fill: isStop ? theme.stop : theme.accent,
+          label: isStop ? .white : theme.onAccent)
       )
-      .clipShape(RoundedRectangle(cornerRadius: 10))
-      .contentShape(RoundedRectangle(cornerRadius: 10))
+      .controlSize(.large)
+      .disabled(isDisabled)
     }
-    .buttonStyle(.plain)
-    .disabled(isDisabled)
-    .modifier(DarkFocusRing())
   }
 }
 
@@ -709,16 +815,22 @@ private struct TintedLabel: View {
 
 private struct DarkFocusRing: ViewModifier {
   @FocusState private var focused: Bool
+  @Environment(\.roomCastTheme) private var theme
 
+  @ViewBuilder
   func body(content: Content) -> some View {
-    content
-      .focused($focused)
-      .overlay {
-        RoundedRectangle(cornerRadius: 8)
-          .stroke(AppChrome.heading, lineWidth: focused ? 2 : 0)
-          .padding(-3)
-          .allowsHitTesting(false)
-      }
+    if theme.isDisco {
+      content
+        .focused($focused)
+        .overlay {
+          RoundedRectangle(cornerRadius: 8)
+            .stroke(AppChrome.heading, lineWidth: focused ? 2 : 0)
+            .padding(-3)
+            .allowsHitTesting(false)
+        }
+    } else {
+      content
+    }
   }
 }
 
@@ -726,6 +838,7 @@ struct LevelBar: View {
   var fraction: Double
   var peak: Double
   var dimmed: Bool = false
+  @Environment(\.roomCastTheme) private var theme
 
   var body: some View {
     GeometryReader { geometry in
@@ -734,7 +847,7 @@ struct LevelBar: View {
       let held = dimmed ? 0 : min(1, max(0, peak))
       ZStack(alignment: .leading) {
         RoundedRectangle(cornerRadius: 3)
-          .fill(Color.white.opacity(dimmed ? 0.06 : 0.12))
+          .fill(dimmed ? theme.meterTrackDimmed : theme.meterTrack)
         if !dimmed {
           Rectangle()
             .fill(Color.orange.opacity(0.45))
@@ -750,7 +863,7 @@ struct LevelBar: View {
           .frame(width: max(0, width * level))
         if !dimmed {
           Rectangle()
-            .fill(Color.white)
+            .fill(theme.meterPeak)
             .frame(width: 2)
             .offset(x: min(max(0, width * held - 1), max(0, width - 2)))
         }
@@ -763,10 +876,10 @@ struct LevelBar: View {
   }
 
   private func meterColor(_ level: Double) -> Color {
-    if dimmed { return Color.white.opacity(0.18) }
+    if dimmed { return theme.meterDimmedFill }
     if level >= 0.95 { return Color(red: 0.92, green: 0.24, blue: 0.2) }
     if level >= 0.9 { return .orange }
-    return AppChrome.heading
+    return theme.meterFill
   }
 }
 
@@ -774,12 +887,13 @@ struct WarningBanner: View {
   var text: String
   var buttonTitle: String = "Why?"
   var action: () -> Void
+  @Environment(\.roomCastTheme) private var theme
 
   var body: some View {
     HStack(alignment: .top) {
       Text(text)
         .font(.system(size: 13))
-        .foregroundStyle(.white)
+        .foregroundStyle(theme.bannerText)
         .fixedSize(horizontal: false, vertical: true)
       Spacer()
       Button(buttonTitle, action: action)
@@ -793,6 +907,8 @@ struct WarningBanner: View {
 
 struct SettingsTab: View {
   @EnvironmentObject private var model: AppModel
+  @Environment(\.roomCastTheme) private var theme
+  @AppStorage(AppStyle.storageKey) private var appStyleRaw = AppStyle.standard.rawValue
   @State private var confirmReset = false
   @State private var closeSettingsRequest = 0
   @State private var selected: SettingsPane = .audio
@@ -808,7 +924,7 @@ struct SettingsTab: View {
       Divider()
       settingsDetail
     }
-    .background(AppChrome.window)
+    .background(theme.window)
     .background(CloseSettingsWindow(request: closeSettingsRequest))
     .background(
       EscapeCloser {
@@ -857,7 +973,9 @@ struct SettingsTab: View {
           .textFieldStyle(.plain)
       }
       .padding(8)
-      .background(RoundedRectangle(cornerRadius: 8).fill(Color.white.opacity(0.08)))
+      .background(
+        RoundedRectangle(cornerRadius: 8)
+          .fill(theme.isDisco ? Color.white.opacity(0.08) : Color.primary.opacity(0.06)))
       .padding(.horizontal, 12)
       .padding(.top, 10)
       .padding(.bottom, 8)
@@ -867,22 +985,27 @@ struct SettingsTab: View {
           Label {
             Text(pane.title)
           } icon: {
-            SettingsSidebarIcon(symbol: pane.symbol, tint: pane.tint)
+            SettingsSidebarIcon(
+              symbol: pane.symbol, tint: theme.isDisco ? pane.tint : theme.accent,
+              glyph: theme.isDisco ? .white : theme.onAccent)
           }
           .tag(pane)
           .listRowBackground(
             RoundedRectangle(cornerRadius: 8, style: .continuous)
-              .fill(selected == pane ? AppChrome.primary.opacity(0.28) : Color.clear)
+              .fill(
+                selected == pane
+                  ? (theme.isDisco ? AppChrome.primary.opacity(0.28) : theme.accent.opacity(0.18))
+                  : Color.clear)
               .padding(.horizontal, 4)
           )
         }
       }
       .listStyle(.sidebar)
       .scrollContentBackground(.hidden)
-      .tint(AppChrome.primary)
-      .accentColor(AppChrome.primary)
+      .tint(theme.isDisco ? AppChrome.primary : theme.accent)
+      .accentColor(theme.isDisco ? AppChrome.primary : theme.accent)
     }
-    .background(AppChrome.window)
+    .background(theme.window)
     .frame(maxHeight: .infinity, alignment: .top)
   }
 
@@ -896,7 +1019,8 @@ struct SettingsTab: View {
             if let issue = validate(model.settings).first {
               Text(issue.message)
                 .font(.system(size: 13))
-                .foregroundStyle(Color(red: 1, green: 0.62, blue: 0.58))
+                .foregroundStyle(
+                  theme.isDisco ? Color(red: 1, green: 0.62, blue: 0.58) : Color(nsColor: .systemRed))
                 .fixedSize(horizontal: false, vertical: true)
             }
           }
@@ -904,11 +1028,12 @@ struct SettingsTab: View {
           .frame(maxWidth: .infinity, alignment: .leading)
           .background(
             RoundedRectangle(cornerRadius: 12, style: .continuous)
-              .fill(AppChrome.card)
+              .fill(theme.card)
           )
           .overlay(
             RoundedRectangle(cornerRadius: 12, style: .continuous)
-              .stroke(Color.white.opacity(0.08), lineWidth: 1)
+              .stroke(
+                theme.isDisco ? Color.white.opacity(0.08) : theme.cardBorder, lineWidth: 1)
           )
           .padding(.horizontal, 24)
           .padding(.bottom, 16)
@@ -919,7 +1044,8 @@ struct SettingsTab: View {
       .frame(maxWidth: .infinity, maxHeight: .infinity)
       settingsSaveRow
     }
-    .background(AppChrome.window)
+    .background(theme.window)
+    .modifier(StandardTextColor(theme: theme))
     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
   }
 
@@ -927,10 +1053,10 @@ struct SettingsTab: View {
     VStack(alignment: .leading, spacing: 4) {
       Text(pane.title)
         .font(.system(size: 15, weight: .semibold))
-        .foregroundStyle(.white)
+        .foregroundStyle(theme.isDisco ? Color.white : theme.primaryText)
       Text(pane.description)
         .font(.system(size: 12))
-        .foregroundStyle(AppChrome.helper)
+        .foregroundStyle(theme.helper)
         .fixedSize(horizontal: false, vertical: true)
     }
     .frame(maxWidth: .infinity, alignment: .leading)
@@ -970,9 +1096,11 @@ struct SettingsTab: View {
     }
     .padding(.horizontal, 16)
     .padding(.vertical, 10)
-    .background(AppChrome.window)
+    .background(theme.window)
     .overlay(alignment: .top) {
-      Rectangle().fill(AppChrome.heading.opacity(0.35)).frame(height: 1)
+      Rectangle()
+        .fill(theme.isDisco ? AppChrome.heading.opacity(0.35) : theme.cardBorder)
+        .frame(height: 1)
     }
   }
 
@@ -1046,7 +1174,7 @@ struct SettingsTab: View {
       Button("Use this Mac’s Wi-Fi (\(ssid))") { model.useCurrentNetworkName() }
         .buttonStyle(.plain)
         .font(.system(size: 13, weight: .semibold))
-        .foregroundStyle(AppChrome.primary)
+        .foregroundStyle(theme.isDisco ? AppChrome.primary : theme.heading)
     }
     Text(
       "Phones join this network before the listen code works. Leave it blank to print a line you can write in. Use this Mac’s Wi-Fi only when that is the network people will join."
@@ -1107,6 +1235,19 @@ struct SettingsTab: View {
 
   @ViewBuilder
   private var macFields: some View {
+    LabeledRow(title: "Style") {
+      Picker("Style", selection: $appStyleRaw) {
+        ForEach(AppStyle.allCases) { style in
+          Text(style.title).tag(style.rawValue)
+        }
+      }
+      .pickerStyle(.segmented)
+      .labelsHidden()
+      .frame(width: 200)
+      .accessibilityLabel("Style")
+    }
+    Text("Standard follows the Mac's light or dark appearance. Disco is the colourful dark look.")
+      .helperText()
     Toggle("Keep Mac awake while broadcasting", isOn: awakeBinding)
     Text(
       "Closing the laptop lid will still sleep the Mac unless it is on power with an external display."
@@ -1151,7 +1292,7 @@ struct SettingsTab: View {
     case .available(let version, let notes, _, let osNote):
       Text("Version \(version) is available")
         .font(.system(size: 13, weight: .semibold))
-        .foregroundStyle(.white)
+        .foregroundStyle(theme.isDisco ? Color.white : theme.primaryText)
       if !notes.isEmpty {
         Text(notes)
           .helperText()
@@ -1414,7 +1555,7 @@ private enum SettingsPane: String, CaseIterable, Identifiable, Hashable {
     case .general:
       return [
         "awake", "login", "launch", "autostart", "sleep", "update", "updates", "version",
-        "usage", "statistics", "privacy",
+        "usage", "statistics", "privacy", "style", "theme", "appearance", "disco", "standard",
       ]
     case .advanced:
       return ["ice", "webrtc", "url", "local", "listeners", "log", "custom", "reset"]
@@ -1425,13 +1566,14 @@ private enum SettingsPane: String, CaseIterable, Identifiable, Hashable {
 private struct SettingsSidebarIcon: View {
   var symbol: String
   var tint: Color
+  var glyph: Color = .white
   var side: CGFloat = 26
   var pointSize: CGFloat = 13
 
   var body: some View {
     Image(systemName: symbol)
       .font(.system(size: pointSize, weight: .semibold))
-      .foregroundStyle(.white)
+      .foregroundStyle(glyph)
       .frame(width: side, height: side)
       .background(RoundedRectangle(cornerRadius: side * 0.24, style: .continuous).fill(tint))
   }
@@ -1685,12 +1827,13 @@ private final class SliderDoubleClickView: NSView {
 struct LabeledRow<Content: View>: View {
   var title: String
   @ViewBuilder var content: () -> Content
+  @Environment(\.roomCastTheme) private var theme
 
   var body: some View {
     HStack(alignment: .firstTextBaseline) {
       Text(title)
         .font(.system(size: 13))
-        .foregroundStyle(AppChrome.helper)
+        .foregroundStyle(theme.helper)
         .frame(width: 120, alignment: .leading)
       content()
     }
