@@ -376,11 +376,12 @@ struct FirstRunSheet: View {
 
 struct WhySheet: View {
   @EnvironmentObject private var model: AppModel
+  @Environment(\.roomCastTheme) private var theme
   @Environment(\.dismiss) private var dismiss
 
   var body: some View {
     VStack(alignment: .leading, spacing: 10) {
-      Text("Keep the printed address stable").font(.headline).foregroundStyle(AppChrome.heading)
+      Text("Keep the printed address stable").font(.headline).foregroundStyle(theme.heading)
       Text(
         "The poster QR code contains this Mac’s current IP address. If the address changes, phones still looking at the old poster cannot connect."
       )

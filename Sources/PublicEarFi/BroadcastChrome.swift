@@ -196,9 +196,22 @@ final class MiniPlayerController {
 }
 
 private struct MiniPlayerView: View {
+  var model: AppModel
+  var onStop: () -> Void
+  var onReveal: () -> Void
+
+  var body: some View {
+    // The panel follows the system appearance in both styles.
+    MiniPlayerContent(model: model, onStop: onStop, onReveal: onReveal)
+      .roomCastThemed(forcesColorScheme: false)
+  }
+}
+
+private struct MiniPlayerContent: View {
   @ObservedObject var model: AppModel
   var onStop: () -> Void
   var onReveal: () -> Void
+  @Environment(\.roomCastTheme) private var theme
 
   var body: some View {
     HStack(spacing: 10) {
@@ -211,15 +224,15 @@ private struct MiniPlayerView: View {
       VStack(alignment: .leading, spacing: 4) {
         Text(model.isBroadcasting ? "Live" : "Idle")
           .font(.system(size: 11, weight: .semibold))
-          .foregroundStyle(AppChrome.heading)
+          .foregroundStyle(theme.heading)
         Text("\(model.listeners) listening")
           .font(.system(size: 11))
-          .foregroundStyle(.white.opacity(0.9))
+          .foregroundStyle(theme.isDisco ? Color.white.opacity(0.9) : theme.helper)
         GeometryReader { geo in
           ZStack(alignment: .leading) {
-            Capsule().fill(Color.white.opacity(0.15))
+            Capsule().fill(theme.isDisco ? Color.white.opacity(0.15) : theme.meterTrack)
             Capsule()
-              .fill(AppChrome.heading)
+              .fill(theme.meterFill)
               .frame(width: max(2, geo.size.width * model.levelFraction))
           }
         }
@@ -246,7 +259,7 @@ private struct MiniPlayerView: View {
         .opacity(0.92)
         .overlay {
           RoundedRectangle(cornerRadius: 12, style: .continuous)
-            .stroke(Color.white.opacity(0.18), lineWidth: 1)
+            .stroke(theme.isDisco ? Color.white.opacity(0.18) : theme.cardBorder, lineWidth: 1)
         }
     }
     .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))

@@ -20,8 +20,8 @@ struct PublicEarFiApp: App {
     WindowGroup("RoomCast", id: "main") {
       RootView()
         .environmentObject(model)
+        .roomCastThemed()
         .frame(minWidth: 520, minHeight: 820)
-        .preferredColorScheme(.dark)
         .background(MainWindowLifecycle(model: model, appDelegate: appDelegate))
     }
     .defaultSize(width: 560, height: 900)
