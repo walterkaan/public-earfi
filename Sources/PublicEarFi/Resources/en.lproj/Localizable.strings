@@ -42,8 +42,6 @@
 	<string>Broadcast</string>
 	<key>Broadcast music from an app</key>
 	<string>Broadcast music from an app</string>
-	<key>Buy Me a Coffee</key>
-	<string>Buy Me a Coffee</string>
 	<key>Cancel</key>
 	<string>Cancel</string>
 	<key>Change Sound Source</key>
@@ -114,8 +112,6 @@
 	<string>Keep Mac awake while broadcasting</string>
 	<key>Keep the printed address stable</key>
 	<string>Keep the printed address stable</string>
-	<key>Ko-fi</key>
-	<string>Ko-fi</string>
 	<key>Launch at login</key>
 	<string>Launch at login</string>
 	<key>Letter</key>
@@ -162,8 +158,6 @@
 	<string>Open the README</string>
 	<key>Password, security, and hidden network are in Settings → Poster. The main-window PDF has a join code when this name is filled in. This window's PDF does not include the password.</key>
 	<string>Password, security, and hidden network are in Settings → Poster. The main-window PDF has a join code when this name is filled in. This window's PDF does not include the password.</string>
-	<key>Patreon</key>
-	<string>Patreon</string>
 	<key>Phones join this network before the listen code works. Leave it blank to print a line you can write in. Use this Mac’s Wi-Fi only when that is the network people will join.</key>
 	<string>Phones join this network before the listen code works. Leave it blank to print a line you can write in. Use this Mac’s Wi-Fi only when that is the network people will join.</string>
 	<key>Pick your sound source</key>
@@ -244,8 +238,6 @@
 	<string>Stop leftover helper</string>
 	<key>Stopped · Sound from: %@</key>
 	<string>Stopped · Sound from: %@</string>
-	<key>Support RoomCast</key>
-	<string>Support RoomCast</string>
 	<key>TCP only</key>
 	<string>TCP only</string>
 	<key>TCP only = Wi-Fi-friendly; try it if listeners hear dropouts.</key>

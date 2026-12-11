@@ -70,6 +70,9 @@ cp "$ROOT/Sources/PublicEarFi/Resources/en.lproj/Localizable.strings" \
   "$APP/Contents/Resources/en.lproj/Localizable.strings"
 cp "$ROOT/Sources/PublicEarFiCore/ListenerPage.en.json" \
   "$APP/Contents/Resources/ListenerPage.en.json"
+# Privacy manifest (required-reason APIs, no tracking, no collected data).
+cp "$ROOT/Sources/PublicEarFi/Resources/PrivacyInfo.xcprivacy" \
+  "$APP/Contents/Resources/PrivacyInfo.xcprivacy"
 # SwiftPM resource bundles, before the signature. The listener page reads
 # these from Contents/Resources and must not call Bundle.module.
 if [[ "${SKIP_X86:-}" == "1" ]]; then

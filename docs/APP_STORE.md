@@ -67,7 +67,7 @@ called `3rd Party Mac Developer Installer: ...` or `Mac Installer Distribution: 
 
 ```bash
 APPSTORE_PROFILE=~/Downloads/RoomCast_Mac_AppStore.provisionprofile \
-PUBLIC_EARFI_VERSION=1.0.0 PUBLIC_EARFI_BUILD=1 \
+PUBLIC_EARFI_VERSION=1.0.0 PUBLIC_EARFI_BUILD=3 \
 ./scripts/package-appstore.sh
 ```
 
@@ -157,7 +157,7 @@ clear the tester's purchase history (App Store Connect > Users and Access >
 Sandbox > the tester > Clear Purchase History) or delete the transaction in
 Xcode's Manage Transactions, then restart the app.
 
-`AdmissionEndToEndTests\` (opt-in, runs on Linux too) serves the real listener
+`AdmissionEndToEndTests` (opt-in, runs on Linux too) serves the real listener
 page with a cap of 3 next to a real MediaMTX; see the comment in that file.
 
 ### App Store Connect checklist
@@ -173,3 +173,19 @@ page with a cap of 3 next to a real MediaMTX; see the comment in that file.
   app record and mention the terms link in the description or use the standard
   Apple EULA.
 
+
+## Submission prep (12 Dec 2026)
+
+- The "Support RoomCast" section (Ko-fi, Patreon, Buy Me a Coffee) is removed
+  from both builds.
+- Info.plist has `ITSAppUsesNonExemptEncryption` = false (only standard
+  WebRTC/DTLS/HTTPS encryption) and `NSHumanReadableCopyright` "© 2026 Walter
+  Kaan". `LSApplicationCategoryType` stays `public.app-category.utilities`.
+- `scripts/build-app.sh` copies `Sources/PublicEarFi/Resources/PrivacyInfo.xcprivacy`
+  to `Contents/Resources`. It declares no tracking, no tracking domains, no
+  collected data, UserDefaults (CA92.1) and file timestamps (C617.1, for
+  `attributesOfItem` in the log rotation, inside the app container). The Swift
+  code uses no uptime, disk-space, boot-time or keyboard APIs. The bundled
+  FFmpeg and MediaMTX are command-line helpers, not frameworks or SDKs.
+- The next upload is build 3: pass `PUBLIC_EARFI_BUILD=3`. Without it the
+  scripts default to build 1, which App Store Connect would reject.

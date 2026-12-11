@@ -26,6 +26,7 @@ resources="$APP/Contents/Resources"
 require_dir "$resources"
 require_file "$resources/favicon.png"
 require_file "$resources/ListenerPage.en.json"
+require_file "$resources/PrivacyInfo.xcprivacy"
 for size in 96 192 256 512; do
   require_file "$resources/artwork-${size}.png"
 done
