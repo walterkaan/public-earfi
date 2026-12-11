@@ -46,6 +46,9 @@ struct RootView: View {
     .onAppear { model.onAppear() }
     .sheet(isPresented: $model.showWhy) { WhySheet() }
     .sheet(isPresented: $model.showQR) { QRSheet() }
+#if APPSTORE
+    .sheet(isPresented: $model.showPaywall) { PaywallSheet(pro: model.pro) }
+#endif
     .alert("Allow incoming connections?", isPresented: $model.showFirewall) {
       Button("Continue") { model.confirmFirewallAndStart() }
       Button("Cancel", role: .cancel) {}
@@ -130,7 +133,7 @@ enum AppChrome {
   static let heading = Color(red: 47.0 / 255, green: 208.0 / 255, blue: 189.0 / 255)
   /// Start and Save and Close. #8b5cf6
   static let primary = Color(red: 139.0 / 255, green: 92.0 / 255, blue: 246.0 / 255)
-  /// Support links, lower saturation than the old filled pink. #d489ae
+  /// Support pink, used by the Advanced settings icon. #d489ae
   static let support = Color(red: 212.0 / 255, green: 137.0 / 255, blue: 174.0 / 255)
   /// Helper text on navy. Light enough for 4.5:1 at 13 pt.
   static let helper = Color(red: 0.86, green: 0.88, blue: 0.93)
@@ -351,25 +354,33 @@ struct RunningTab: View {
           }
         }
         HStack(alignment: .firstTextBaseline) {
-          SectionLabel(text: "Listening now")
+          SectionLabel(text: LocalizedStringKey(listeningLabel))
           Spacer(minLength: 0)
           Text("\(model.listeners)")
             .font(.system(size: 32, weight: .bold))
         }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Listening now")
+        .accessibilityLabel(listeningLabel)
         .accessibilityValue("\(model.listeners)")
         .accessibilityAddTraits(.updatesFrequently)
+#if APPSTORE
+        if !model.isPro {
+          VStack(alignment: .leading, spacing: 6) {
+            GreenPushButton("Upgrade") { model.showPaywall = true }
+            if model.turnedAway {
+              Text("Someone couldn't join. Upgrade now to lift all limitations")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(Color.red)
+                .fixedSize(horizontal: false, vertical: true)
+            }
+          }
+          .frame(maxWidth: .infinity, alignment: .leading)
+        }
+#endif
       }
 
       Card {
-        SectionLabel(text: "Support RoomCast")
-        HStack {
-          Spacer(minLength: 0)
-          SupportLinks()
-        }
         SectionLabel(text: "Help")
-          .padding(.top, 10)
         HStack(spacing: 10) {
           Spacer(minLength: 0)
           TintedPushButton("Getting Started") { model.reopenGettingStarted() }
@@ -409,6 +420,16 @@ struct RunningTab: View {
         }
       }
     }
+  }
+
+  /// Free App Store build: names the limit. Pro and direct builds: plain.
+  private var listeningLabel: String {
+#if APPSTORE
+    if !model.isPro {
+      return "Listening now (max \(ProStore.freeListenerLimit) for free app)"
+    }
+#endif
+    return "Listening now"
   }
 
   private var statusDot: some View {
@@ -579,24 +600,6 @@ struct RunningTab: View {
   }
 }
 
-enum AppLinks {
-  static let kofi = URL(string: "https://ko-fi.com/roomcast")!
-  static let patreon = URL(string: "https://www.patreon.com/roomcastapp")!
-  static let buyMeACoffee = URL(string: "https://buymeacoffee.com/roomcast")!
-}
-
-/// Ko-fi, Patreon, and Buy Me a Coffee, in the support card.
-struct SupportLinks: View {
-  var body: some View {
-    HStack(spacing: 10) {
-      TintedLinkButton("Ko-fi", destination: AppLinks.kofi, showsHeart: true)
-      TintedLinkButton("Patreon", destination: AppLinks.patreon, showsHeart: true)
-      TintedLinkButton(
-        "Buy Me a Coffee", destination: AppLinks.buyMeACoffee, showsHeart: true)
-    }
-  }
-}
-
 /// Solid violet fill and white text. Used for Start's partner in Settings,
 /// Save and Close. Other actions use the tinted outline.
 struct GreenPushButton: View {
@@ -664,44 +667,6 @@ struct TintedPushButton: View {
       Button(action: action) {
         if let systemImage {
           Label(title, systemImage: systemImage)
-        } else {
-          Text(title)
-        }
-      }
-      .buttonStyle(.bordered)
-    }
-  }
-}
-
-struct TintedLinkButton: View {
-  var title: LocalizedStringKey
-  var destination: URL
-  var showsHeart: Bool
-  @Environment(\.roomCastTheme) private var theme
-
-  init(_ title: LocalizedStringKey, destination: URL, showsHeart: Bool = false) {
-    self.title = title
-    self.destination = destination
-    self.showsHeart = showsHeart
-  }
-
-  var body: some View {
-    if theme.isDisco {
-      Link(destination: destination) {
-        TintedLabel(
-          title: title,
-          systemImage: showsHeart ? "heart.fill" : nil,
-          tint: AppChrome.support
-        )
-      }
-      .buttonStyle(.plain)
-      .modifier(DarkFocusRing())
-    } else {
-      Button {
-        NSWorkspace.shared.open(destination)
-      } label: {
-        if showsHeart {
-          Label(title, systemImage: "heart.fill")
         } else {
           Text(title)
         }
@@ -1248,6 +1213,9 @@ struct SettingsTab: View {
     }
     Text("Standard follows the Mac's light or dark appearance. Disco is the colourful dark look.")
       .helperText()
+#if APPSTORE
+    ProSettingsRow(pro: model.pro)
+#endif
     Toggle("Keep Mac awake while broadcasting", isOn: awakeBinding)
     Text(
       "Closing the laptop lid will still sleep the Mac unless it is on power with an external display."

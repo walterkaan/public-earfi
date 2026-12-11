@@ -166,17 +166,6 @@
         }
       }
     },
-    "Buy Me a Coffee": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Buy Me a Coffee"
-          }
-        }
-      }
-    },
     "Cancel": {
       "extractionState": "manual",
       "localizations": {
@@ -452,17 +441,6 @@
         }
       }
     },
-    "Ko-fi": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Ko-fi"
-          }
-        }
-      }
-    },
     "Launch at login": {
       "extractionState": "manual",
       "localizations": {
@@ -602,17 +580,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Password, security, and hidden network are in Settings → Poster. The main-window PDF has a join code when this name is filled in. This window's PDF does not include the password."
-          }
-        }
-      }
-    },
-    "Patreon": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Patreon"
           }
         }
       }
@@ -1251,17 +1218,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Live"
-          }
-        }
-      }
-    },
-    "Support RoomCast": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Support RoomCast"
           }
         }
       }

@@ -317,7 +317,7 @@ struct FirstRunSheet: View {
       .helperText()
       .foregroundStyle(.white)
       Text(
-        "Sound can come from the Mac's microphone, an application, a headset or earbuds, or a mixing desk for larger events."
+        "Sound can come from the Mac's microphone, a headset or earbuds, or a mixing desk for larger events. To broadcast another app's audio, you can optionally route it through a virtual audio device."
       )
       .helperText()
       VStack(alignment: .leading, spacing: 6) {

@@ -273,6 +273,94 @@ final class ListenerPageTests: XCTestCase {
     XCTAssertTrue(upstream.seen.contains("POST /hall/whep HTTP/1.0"))
     XCTAssertTrue(upstream.seen.contains("v=0"))
   }
+
+  func testServedHTMLCarriesTheAppStyle() throws {
+    let suite = "ListenerPageThemeTests"
+    let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    defaults.removePersistentDomain(forName: suite)
+    XCTAssertEqual(ListenerPage.Theme.saved(in: defaults), .standard)
+    defaults.set("disco", forKey: "appStyle")
+    XCTAssertEqual(ListenerPage.Theme.saved(in: defaults), .disco)
+    defaults.set("nonsense", forKey: "appStyle")
+    XCTAssertEqual(ListenerPage.Theme.saved(in: defaults), .standard)
+
+    let standard = ListenerPage.html(title: "Hall", theme: .standard)
+    XCTAssertTrue(standard.contains("<html lang=\"en\" data-theme=\"standard\">"))
+    XCTAssertTrue(standard.contains("#F7F4EE"))
+    XCTAssertTrue(standard.contains("prefers-color-scheme:dark"))
+    let disco = ListenerPage.html(title: "Hall", theme: .disco)
+    XCTAssertTrue(disco.contains("<html lang=\"en\" data-theme=\"disco\">"))
+    XCTAssertTrue(disco.contains("--violet:#8b5cf6"))
+    XCTAssertTrue(
+      ListenerPage.json(title: "Hall", theme: .disco).contains("\"theme\":\"disco\""))
+    // Without a theme the JSON is unchanged.
+    XCTAssertFalse(ListenerPage.json(title: "Hall").contains("theme"))
+
+    // The running page server follows the saved style, including a change
+    // made while it runs: the next page load gets the new look.
+    let previous = UserDefaults.standard.string(forKey: "appStyle")
+    defer {
+      if let previous {
+        UserDefaults.standard.set(previous, forKey: "appStyle")
+      } else {
+        UserDefaults.standard.removeObject(forKey: "appStyle")
+      }
+    }
+    let server = ListenerHTTPServer(
+      port: 0, upstreamPort: 9, title: "Hall", streamName: "hall", bindAddress: "127.0.0.1")
+    try server.start()
+    defer { server.stop() }
+    let get = "GET / HTTP/1.1\r\nHost: x\r\n\r\n"
+    UserDefaults.standard.set("disco", forKey: "appStyle")
+    XCTAssertTrue(exchange(port: server.boundPort, request: get).contains("data-theme=\"disco\""))
+    UserDefaults.standard.set("standard", forKey: "appStyle")
+    XCTAssertTrue(
+      exchange(port: server.boundPort, request: get).contains("data-theme=\"standard\""))
+    let json = exchange(
+      port: server.boundPort, request: "GET /earfi.json HTTP/1.1\r\nHost: x\r\n\r\n")
+    XCTAssertTrue(json.contains("\"theme\":\"standard\""))
+  }
+
+  /// The wiring the App Store build relies on: the page server turns away the
+  /// fourth offer without MediaMTX hearing of it, and lifting the cap lets it in.
+  func testAdmissionTurnsAwayTheFourthOfferAndLiftingTheCapLetsItIn() throws {
+    let upstream = try TestSocketServer()
+    func created(_ id: String) -> String {
+      "HTTP/1.0 201 Created\r\nContent-Type: application/sdp\r\nLocation: /hall/whep/\(id)\r\nContent-Length: 3\r\n\r\nsdp"
+    }
+    let admission = ListenerAdmission(cap: 3)
+    let server = ListenerHTTPServer(
+      port: 0, upstreamPort: upstream.port, title: "Hall", streamName: "hall",
+      bindAddress: "127.0.0.1", admission: admission)
+    try server.start()
+    defer {
+      server.stop()
+      upstream.stop()
+    }
+    let offer =
+      "POST /whep HTTP/1.1\r\nHost: x\r\nContent-Type: application/sdp\r\nContent-Length: 5\r\n\r\nv=0\r\n"
+    for index in 1...3 {
+      upstream.reply = created("secret-\(index)")
+      XCTAssertTrue(exchange(port: server.boundPort, request: offer).contains("201"))
+    }
+    XCTAssertEqual(admission.activeCount, 3)
+
+    upstream.reply = created("secret-4")
+    let refused = exchange(port: server.boundPort, request: offer)
+    XCTAssertTrue(refused.contains("400"))
+    XCTAssertTrue(refused.contains("roomcast-full"))
+    let offersSeen = upstream.seen.components(separatedBy: "POST /hall/whep HTTP/1.0").count - 1
+    XCTAssertEqual(offersSeen, 3)
+    let json = exchange(
+      port: server.boundPort, request: "GET /earfi.json HTTP/1.1\r\nHost: x\r\n\r\n")
+    XCTAssertTrue(json.contains("\"full\":true"))
+
+    admission.setCap(nil)
+    XCTAssertTrue(exchange(port: server.boundPort, request: offer).contains("201"))
+    admission.setCap(3)
+    XCTAssertTrue(exchange(port: server.boundPort, request: offer).contains("400"))
+  }
 }
 
 /// One-connection stand-in for MediaMTX. Records the request and writes `reply`.

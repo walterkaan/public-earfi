@@ -10,7 +10,9 @@
 # See docs/APP_STORE.md.
 #
 #   APPSTORE_PROFILE=~/Downloads/RoomCast_Mac_AppStore.provisionprofile \
-#   PUBLIC_EARFI_VERSION=1.0.0 PUBLIC_EARFI_BUILD=1 ./scripts/package-appstore.sh
+#   PUBLIC_EARFI_VERSION=1.0.0 PUBLIC_EARFI_BUILD=3 ./scripts/package-appstore.sh
+# PUBLIC_EARFI_BUILD must be higher than every build already uploaded for this
+# version. The next upload is build 3.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"

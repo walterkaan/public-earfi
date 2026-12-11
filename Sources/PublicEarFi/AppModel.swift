@@ -1,5 +1,8 @@
 import AVFoundation
 import AppKit
+#if APPSTORE
+import Combine
+#endif
 import Foundation
 import PublicEarFiCore
 import SwiftUI
@@ -24,6 +27,15 @@ final class AppModel: ObservableObject {
   @Published var knownSSID: String?
 #if !APPSTORE
   @Published var updateCheck: UpdateCheckPhase = .idle
+#else
+  /// RoomCast Pro: the free app lets 3 phones listen at once.
+  let pro = ProStore()
+  @Published var showPaywall = false
+  /// Mirrors ProStore.isPro so views that watch AppModel update. False until verified.
+  @Published private(set) var isPro = false
+  /// A phone was turned away since the last Start. Shows the upgrade note.
+  @Published var turnedAway = false
+  private var proCancellable: AnyCancellable?
 #endif
   @Published var now = Date()
   @Published var loginItemMessage: String?
@@ -90,6 +102,22 @@ final class AppModel: ObservableObject {
         self.refreshChrome()
       }
     }
+#if APPSTORE
+    controller.setListenerCap(
+      ProStore.freeListenerLimit, proState: "isPro=false (StoreKit not checked yet)")
+    controller.onListenerRefused = { [weak self] in
+      Task { @MainActor in self?.turnedAway = true }
+    }
+    proCancellable = pro.$isPro.combineLatest(pro.$entitlementSummary).sink {
+      [weak self] state in
+      let (isPro, summary) = state
+      self?.isPro = isPro
+      self?.controller.setListenerCap(
+        isPro ? nil : ProStore.freeListenerLimit,
+        proState: "isPro=\(isPro) entitlements: \(summary)")
+      if isPro { self?.turnedAway = false }
+    }
+#endif
     controller.onLog = { [weak self] line in
       Task { @MainActor in self?.appendLog(line) }
     }
@@ -693,6 +721,9 @@ final class AppModel: ObservableObject {
     switch phase {
     case .stopped, .blocked:
       listeners = 0
+#if APPSTORE
+      turnedAway = false
+#endif
       runningSignature = nil
       captureOwnsInput = false
       hadReachableLAN = nil

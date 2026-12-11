@@ -80,9 +80,34 @@ final class BroadcastController {
   private var listenerServer: ListenerHTTPServer?
   private var pageTitle = "RoomCast Broadcast"
   private var pageHost = ""
+#if APPSTORE
+  /// Caps concurrent listeners on the free version. See ProStore.
+  /// Starts at the free limit, so it fails closed until Pro is verified.
+  private let listenerAdmission = ListenerAdmission(cap: ListenerAdmission.freeLimit)
+  /// A phone was turned away. Called on the main queue.
+  var onListenerRefused: (() -> Void)?
+
+  /// What AppModel last said about Pro, for the log at broadcast start.
+  private var proState = "isPro=false (StoreKit not checked yet)"
+
+  /// nil lifts the limit. Applies to the next phone, at any time.
+  func setListenerCap(_ cap: Int?, proState: String) {
+    self.proState = proState
+    logger.log("admission", proState)
+    listenerAdmission.setCap(cap)
+  }
+#endif
 
   init(logger: FileLogger) {
     self.logger = logger
+#if APPSTORE
+    listenerAdmission.setRefusalHandler { [weak self] in
+      DispatchQueue.main.async { self?.onListenerRefused?() }
+    }
+    listenerAdmission.setLogHandler { [logger] line in
+      logger.log("admission", line)
+    }
+#endif
   }
 
   func setInputGain(_ db: Double) {
@@ -415,6 +440,21 @@ final class BroadcastController {
   private func startListenerPage(settings: AppSettings) -> ListenerStart {
     let upstream = MediaMTXConfigWriter.webrtcHTTPPort(
       listenerPort: settings.listenerPort, icePort: settings.icePort)
+#if APPSTORE
+    listenerAdmission.reset()
+    logger.log(
+      "admission",
+      "App Store build: admission wired into the listener page on port \(settings.listenerPort); \(listenerAdmission.stateDescription); \(proState)")
+    let server = ListenerHTTPServer(
+      port: settings.listenerPort,
+      upstreamPort: upstream,
+      title: pageTitle,
+      streamName: settings.streamName,
+      host: pageHost,
+      admission: listenerAdmission
+    )
+#else
+    logger.log("admission", "direct build: no listener cap")
     let server = ListenerHTTPServer(
       port: settings.listenerPort,
       upstreamPort: upstream,
@@ -422,6 +462,7 @@ final class BroadcastController {
       streamName: settings.streamName,
       host: pageHost
     )
+#endif
     do {
       try server.start()
     } catch ListenerServerError.addressInUse {
@@ -784,6 +825,10 @@ final class BroadcastController {
     DispatchQueue.main.async {
       self.onListeners?(snapshot.webrtcListeners)
     }
+#if APPSTORE
+    // Free up slots of phones that left without closing their session.
+    listenerAdmission.prune(liveCount: snapshot.webrtcListeners)
+#endif
     if stall.observe(bytes: snapshot.bytesReceived, now: Date()) {
       publishHealth(HealthText.stalled(time: clock(Date())))
       logger.log("ffmpeg", "audio stalled (\(snapshot.bytesReceived) bytes)")
