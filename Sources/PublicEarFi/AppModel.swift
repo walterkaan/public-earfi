@@ -22,7 +22,9 @@ final class AppModel: ObservableObject {
   @Published var showQR = false
   @Published var onBattery = false
   @Published var knownSSID: String?
+#if !APPSTORE
   @Published var updateCheck: UpdateCheckPhase = .idle
+#endif
   @Published var now = Date()
   @Published var loginItemMessage: String?
   @Published var qrImage: NSImage?
@@ -58,8 +60,10 @@ final class AppModel: ObservableObject {
   private var silenceWatch = SilenceWatch()
   private var timer: Timer?
   private var meterTimer: Timer?
+#if !APPSTORE
   private var updateCheckInFlight = false
   private static var didReportLaunch = false
+#endif
 
   init() {
     let home = FileManager.default.homeDirectoryForCurrentUser
@@ -129,9 +133,12 @@ final class AppModel: ObservableObject {
       Task { @MainActor in self?.pollMeter() }
     }
     Self.shared = self
+#if !APPSTORE
     reportLaunch()
+#endif
   }
 
+#if !APPSTORE
   /// Anonymous install (until the server accepts it) and a run report.
   /// URLSession work starts here and is not awaited.
   private func reportLaunch() {
@@ -144,6 +151,7 @@ final class AppModel: ObservableObject {
       osVersion: RoomCastSystem.versionString
     )
   }
+#endif
 
   var isBroadcasting: Bool {
     switch phase {
@@ -232,6 +240,7 @@ final class AppModel: ObservableObject {
     return "\(Self.shortVersion()) (\(build), \(commit))"
   }
 
+#if !APPSTORE
   func checkForUpdates() {
     guard !updateCheckInFlight else { return }
     updateCheckInFlight = true
@@ -250,6 +259,7 @@ final class AppModel: ObservableObject {
     guard case .available(_, _, let url, _) = updateCheck else { return }
     NSWorkspace.shared.open(url)
   }
+#endif
 
   var selectedDevice: AudioInputDevice? {
     if let uid = settings.inputDeviceUID {

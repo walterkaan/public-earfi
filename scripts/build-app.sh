@@ -11,6 +11,15 @@ VERSION="${PUBLIC_EARFI_VERSION:-1.0.0}"
 BUILD_NUMBER="${PUBLIC_EARFI_BUILD:-${GITHUB_RUN_NUMBER:-1}}"
 COMMIT="${PUBLIC_EARFI_COMMIT:-$(git rev-parse --short HEAD 2>/dev/null || echo dev)}"
 export MACOSX_DEPLOYMENT_TARGET=13.0
+# APPSTORE=1 builds the sandboxed Mac App Store variant: no updater, no usage
+# stats, bundle ID channel.roomcast.mac. The direct build is unchanged.
+BUNDLE_ID="channel.roomcast.app"
+SWIFT_FLAGS=()
+if [[ "${APPSTORE:-}" == "1" ]]; then
+  BUNDLE_ID="${APPSTORE_BUNDLE_ID:-channel.roomcast.mac}"
+  SWIFT_FLAGS=(-Xswiftc -DAPPSTORE)
+  echo "APPSTORE=1: sandboxed App Store build, bundle ID $BUNDLE_ID"
+fi
 SWIFT_SDK=()
 if SDK_PATH="$(xcrun --sdk macosx --show-sdk-path 2>/dev/null)"; then
   SWIFT_SDK=(--sdk "$SDK_PATH")
@@ -23,11 +32,11 @@ fi
 "$ROOT/scripts/compile-strings.sh"
 
 rm -rf "$ROOT/build/swift-arm64" "$ROOT/build/swift-x86_64"
-swift build -c release --triple arm64-apple-macosx13.0 "${SWIFT_SDK[@]}" --build-path "$ROOT/build/swift-arm64"
+swift build -c release --triple arm64-apple-macosx13.0 "${SWIFT_SDK[@]}" ${SWIFT_FLAGS[@]+"${SWIFT_FLAGS[@]}"} --build-path "$ROOT/build/swift-arm64"
 if [[ "${SKIP_X86:-}" == "1" ]]; then
   echo "SKIP_X86=1: arm64-only assemble"
 else
-  swift build -c release --triple x86_64-apple-macosx13.0 "${SWIFT_SDK[@]}" --build-path "$ROOT/build/swift-x86_64"
+  swift build -c release --triple x86_64-apple-macosx13.0 "${SWIFT_SDK[@]}" ${SWIFT_FLAGS[@]+"${SWIFT_FLAGS[@]}"} --build-path "$ROOT/build/swift-x86_64"
 fi
 
 APP="$ROOT/dist/RoomCast.app"
@@ -73,10 +82,16 @@ else
 fi
 
 sed \
+  -e "s/__BUNDLE_ID__/${BUNDLE_ID}/g" \
   -e "s/__VERSION__/${VERSION}/g" \
   -e "s/__BUILD__/${BUILD_NUMBER}/g" \
   -e "s/__COMMIT__/${COMMIT}/g" \
   "$ROOT/scripts/Info.plist.in" > "$APP/Contents/Info.plist"
+if [[ "${APPSTORE:-}" == "1" && -n "${APPSTORE_PROFILE:-}" ]]; then
+  [[ -f "$APPSTORE_PROFILE" ]] || { echo "APPSTORE_PROFILE not found: $APPSTORE_PROFILE" >&2; exit 1; }
+  cp "$APPSTORE_PROFILE" "$APP/Contents/embedded.provisionprofile"
+  echo "Embedded provisioning profile"
+fi
 # Serve the page from the assembled app before it is signed. Notarization
 # runs the same check again on the signed copy.
 "$ROOT/scripts/check-listener-page.sh" "$APP"

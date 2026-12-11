@@ -138,6 +138,10 @@ enum PortProbe {
   }
 
   private static func lsof(port: Int, tcp: Bool) -> String {
+#if APPSTORE
+    // The sandbox blocks /usr/sbin/lsof. Without it the conflict message names no process.
+    return ""
+#else
     let process = Process()
     process.executableURL = URL(fileURLWithPath: "/usr/sbin/lsof")
     if tcp {
@@ -163,6 +167,7 @@ enum PortProbe {
     }
     let data = output.fileHandleForReading.readDataToEndOfFile()
     return String(data: data, encoding: .utf8) ?? ""
+#endif
   }
 }
 
