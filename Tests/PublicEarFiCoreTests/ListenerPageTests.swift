@@ -274,6 +274,54 @@ final class ListenerPageTests: XCTestCase {
     XCTAssertTrue(upstream.seen.contains("v=0"))
   }
 
+  func testServedHTMLCarriesTheAppStyle() throws {
+    let suite = "ListenerPageThemeTests"
+    let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    defaults.removePersistentDomain(forName: suite)
+    XCTAssertEqual(ListenerPage.Theme.saved(in: defaults), .standard)
+    defaults.set("disco", forKey: "appStyle")
+    XCTAssertEqual(ListenerPage.Theme.saved(in: defaults), .disco)
+    defaults.set("nonsense", forKey: "appStyle")
+    XCTAssertEqual(ListenerPage.Theme.saved(in: defaults), .standard)
+
+    let standard = ListenerPage.html(title: "Hall", theme: .standard)
+    XCTAssertTrue(standard.contains("<html lang=\"en\" data-theme=\"standard\">"))
+    XCTAssertTrue(standard.contains("#F7F4EE"))
+    XCTAssertTrue(standard.contains("prefers-color-scheme:dark"))
+    let disco = ListenerPage.html(title: "Hall", theme: .disco)
+    XCTAssertTrue(disco.contains("<html lang=\"en\" data-theme=\"disco\">"))
+    XCTAssertTrue(disco.contains("--violet:#8b5cf6"))
+    XCTAssertTrue(
+      ListenerPage.json(title: "Hall", theme: .disco).contains("\"theme\":\"disco\""))
+    // Without a theme the JSON is unchanged.
+    XCTAssertFalse(ListenerPage.json(title: "Hall").contains("theme"))
+
+    // The running page server follows the saved style, including a change
+    // made while it runs: the next page load gets the new look.
+    let previous = UserDefaults.standard.string(forKey: "appStyle")
+    defer {
+      if let previous {
+        UserDefaults.standard.set(previous, forKey: "appStyle")
+      } else {
+        UserDefaults.standard.removeObject(forKey: "appStyle")
+      }
+    }
+    let server = ListenerHTTPServer(
+      port: 0, upstreamPort: 9, title: "Hall", streamName: "hall", bindAddress: "127.0.0.1")
+    try server.start()
+    defer { server.stop() }
+    let get = "GET / HTTP/1.1\r\nHost: x\r\n\r\n"
+    UserDefaults.standard.set("disco", forKey: "appStyle")
+    XCTAssertTrue(exchange(port: server.boundPort, request: get).contains("data-theme=\"disco\""))
+    UserDefaults.standard.set("standard", forKey: "appStyle")
+    XCTAssertTrue(
+      exchange(port: server.boundPort, request: get).contains("data-theme=\"standard\""))
+    let json = exchange(
+      port: server.boundPort, request: "GET /earfi.json HTTP/1.1\r\nHost: x\r\n\r\n")
+    XCTAssertTrue(json.contains("\"theme\":\"standard\""))
+  }
+
   /// The wiring the App Store build relies on: the page server turns away the
   /// fourth offer without MediaMTX hearing of it, and lifting the cap lets it in.
   func testAdmissionTurnsAwayTheFourthOfferAndLiftingTheCapLetsItIn() throws {

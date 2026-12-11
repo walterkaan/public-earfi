@@ -48,8 +48,11 @@ public enum ListenerPage {
     return .notFound
   }
 
-  public static func json(title: String, host: String = "", full: Bool = false) -> String {
+  public static func json(
+    title: String, host: String = "", full: Bool = false, theme: Theme? = nil
+  ) -> String {
     var object: [String: Any] = ["title": title]
+    if let theme { object["theme"] = theme.rawValue }
     if !host.isEmpty { object["host"] = host }
     if full { object["full"] = true }
     guard
@@ -89,7 +92,23 @@ public enum ListenerPage {
   /// so the page still loads. This does not call `Bundle.module`.
   static let faviconHref: String = CoreResources.faviconDataURI()
 
-  public static func html(title: String, host: String = "") -> String {
+  /// The two looks of the listener page, matching the app's Style setting
+  /// (UserDefaults "appStyle"). Standard is Midnight & Brass; Disco is the
+  /// original purple and teal page.
+  public enum Theme: String, Sendable {
+    case standard
+    case disco
+
+    public static let storageKey = "appStyle"
+
+    /// The style saved in the app, read when the page is served. Standard
+    /// when nothing is saved yet, as in the app.
+    public static func saved(in defaults: UserDefaults = .standard) -> Theme {
+      defaults.string(forKey: storageKey).flatMap(Theme.init(rawValue:)) ?? .standard
+    }
+  }
+
+  public static func html(title: String, host: String = "", theme: Theme = .saved()) -> String {
     let safeTitle = htmlEscape(title)
     let safeHost = htmlEscape(host)
     let scriptSpec = jsonForScript(title: title, host: host)
@@ -115,7 +134,7 @@ public enum ListenerPage {
     let credit = creditMarkup(iconHref: "")
     return """
       <!doctype html>
-      <html lang="en">
+      <html lang="en" data-theme="\(theme.rawValue)">
       <head>
       <meta charset="utf-8">
       <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
@@ -206,6 +225,46 @@ public enum ListenerPage {
       .needs-js{color:red;font-weight:700;font-size:18px;margin:16px 12px 0;animation:needs-js-flash 1s linear infinite}
       @keyframes needs-js-flash{0%,49%{color:red}50%,100%{color:transparent}}
       @media (prefers-reduced-motion:reduce){.needs-js{animation:none;color:red}}
+      /* Standard: Midnight & Brass. Light by default, dark with the phone. */
+      html[data-theme="standard"]{
+        --bg:#F7F4EE;--card:#FFFFFF;--text:#14202F;--muted:#56524B;
+        --btnFill:#1B2A41;--btnIcon:#FFFFFF;--brass:#B8975A;--label:#7A5F2A;
+        --live:#B3261E;--meter:#7A5F2A;
+        color-scheme:light;
+      }
+      @media (prefers-color-scheme:dark){
+        html[data-theme="standard"]{
+          --bg:#0B1220;--card:#152033;--text:#F2F2F7;--muted:#A8A49B;
+          --btnFill:#C6A868;--btnIcon:#1B2A41;--brass:#C6A868;--label:#C6A868;
+          --live:#FF6B61;--meter:#C6A868;
+          color-scheme:dark;
+        }
+      }
+      html[data-theme="standard"] body{background:var(--bg);color:var(--text)}
+      html[data-theme="standard"] .icon{
+        background:var(--card);box-shadow:0 0 0 1px var(--brass);
+      }
+      html[data-theme="standard"] .sub,html[data-theme="standard"] .tip{color:var(--muted)}
+      html[data-theme="standard"] #message{color:var(--text);text-shadow:none}
+      html[data-theme="standard"] .live{
+        background:var(--card);color:var(--label);border:1px solid var(--brass);padding:4px 11px;
+      }
+      html[data-theme="standard"] .dot{
+        background:var(--live);box-shadow:0 0 0 2px var(--bg),0 0 0 3.5px var(--brass);
+      }
+      html[data-theme="standard"] .ring{border-color:var(--brass);opacity:.45}
+      html[data-theme="standard"] .r2{border-color:var(--brass);opacity:.8}
+      html[data-theme="standard"] #playBtn{
+        background:var(--btnFill);color:var(--btnIcon);
+        box-shadow:0 2px 6px rgba(20,32,47,.18);border:1px solid var(--brass);
+      }
+      html[data-theme="standard"] #playBtn:disabled{opacity:.8}
+      html[data-theme="standard"] #playBtn .pause i{background:var(--btnIcon)}
+      html[data-theme="standard"] #playBtn .play{
+        border-color:transparent transparent transparent var(--btnIcon);
+      }
+      html[data-theme="standard"] #meter i{background:var(--meter)}
+      html[data-theme="standard"] #credit,html[data-theme="standard"] #credit a{color:var(--label)}
       </style>
       <script defer src="\(readerPath)"></script>
       </head>

@@ -175,7 +175,7 @@ public final class ListenerHTTPServer: @unchecked Sendable {
     case .titleJSON:
       let body = Data(
         ListenerPage.json(
-          title: current.title, host: current.host, full: admission?.isFull ?? false
+          title: current.title, host: current.host, full: admission?.isFull ?? false, theme: ListenerPage.Theme.saved()
         ).utf8)
       writeResponse(
         client, status: 200, reason: "OK",
