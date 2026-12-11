@@ -31,6 +31,8 @@ final class AppModel: ObservableObject {
   /// RoomCast Pro: the free app lets 3 phones listen at once.
   let pro = ProStore()
   @Published var showPaywall = false
+  /// Mirrors ProStore.isPro so views that watch AppModel update. False until verified.
+  @Published private(set) var isPro = false
   /// A phone was turned away since the last Start. Shows the upgrade note.
   @Published var turnedAway = false
   private var proCancellable: AnyCancellable?
@@ -106,6 +108,7 @@ final class AppModel: ObservableObject {
       Task { @MainActor in self?.turnedAway = true }
     }
     proCancellable = pro.$isPro.sink { [weak self] isPro in
+      self?.isPro = isPro
       self?.controller.setListenerCap(isPro ? nil : ProStore.freeListenerLimit)
       if isPro { self?.turnedAway = false }
     }

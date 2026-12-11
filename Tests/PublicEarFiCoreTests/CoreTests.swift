@@ -385,8 +385,8 @@ final class FFmpegCommandTests: XCTestCase {
       [
         "-hide_banner", "-nostdin", "-loglevel", "warning",
         "-thread_queue_size", "1024",
-        "-f", "f32le", "-ar", "48000", "-ac", "1", "-i", "pipe:0",
-        "-c:a", "libopus", "-b:a", "32k", "-application", "voip", "-frame_duration", "20",
+        "-f", "f32le", "-ar", "48000", "-ac", "2", "-i", "pipe:0",
+        "-c:a", "libopus", "-b:a", "96k", "-application", "audio", "-frame_duration", "20",
         "-muxdelay", "0", "-muxpreload", "0",
         "-f", "rtsp", "-rtsp_transport", "tcp", "rtsp://127.0.0.1:8554/live",
       ]
@@ -416,7 +416,7 @@ final class FFmpegCommandTests: XCTestCase {
     settings.quality = .music
     let stereo = FFmpegCommand.arguments(settings: settings)
     XCTAssertEqual(stereo[stereo.firstIndex(of: "-ac")! + 1], "2")
-    XCTAssertTrue(stereo.contains("128k"))
+    XCTAssertTrue(stereo.contains("96k"))
     XCTAssertEqual(
       CaptureChannelMap.indices(mode: .stereo, inputChannel: 3, inputCount: 8), [2, 3])
     XCTAssertEqual(

@@ -39,17 +39,30 @@ final class ListenerAdmissionTests: XCTestCase {
     admission.release(sessionID: "abc")
   }
 
-  func testPruneKeepsFreshSessionsAndDropsMissingOldOnes() {
-    let admission = ListenerAdmission(cap: 2)
+  func testPruneDropsOldestSessionsByCountAndKeepsFreshOnes() {
+    let admission = ListenerAdmission(cap: 3)
     let start = Date()
-    for id in ["old", "new"] {
+    for (id, age) in [("a", 0.0), ("b", 1.0), ("c", 58.0)] {
       guard let token = admission.reserve(now: start) else { return XCTFail("reserve") }
-      admission.confirm(token, sessionID: id, now: id == "old" ? start : start.addingTimeInterval(55))
+      admission.confirm(token, sessionID: id, now: start.addingTimeInterval(age))
     }
-    admission.prune(activeIDs: [], now: start.addingTimeInterval(60), grace: 10)
+    let later = start.addingTimeInterval(60)
+    // MediaMTX still reads three phones: nothing to drop.
+    admission.prune(liveCount: 3, now: later, grace: 10)
+    XCTAssertEqual(admission.activeCount, 3)
+    // It reads one: the two oldest go, the fresh one stays even though the
+    // session ids MediaMTX uses never match the ones we hold.
+    admission.prune(liveCount: 1, now: later, grace: 10)
     XCTAssertEqual(admission.activeCount, 1)
-    admission.prune(activeIDs: [], now: start.addingTimeInterval(80), grace: 10)
+    // Zero readers, but the last session is still inside its grace period.
+    admission.prune(liveCount: 0, now: later, grace: 10)
+    XCTAssertEqual(admission.activeCount, 1)
+    admission.prune(liveCount: 0, now: later.addingTimeInterval(30), grace: 10)
     XCTAssertEqual(admission.activeCount, 0)
+  }
+
+  func testFreeLimitIsThreeAndTheStoreStartsClosed() {
+    XCTAssertEqual(ListenerAdmission.freeLimit, 3)
   }
 
   func testListenerJSONReportsFullOnlyWhenFull() {

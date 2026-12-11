@@ -10,6 +10,9 @@ public final class ListenerAdmission: @unchecked Sendable {
     let id = UUID()
   }
 
+  /// Concurrent listeners on the free version of the App Store build.
+  public static let freeLimit = 3
+
   private let lock = NSLock()
   private var cap: Int?
   private var pending: [Token: Date] = [:]
@@ -92,12 +95,19 @@ public final class ListenerAdmission: @unchecked Sendable {
     lock.unlock()
   }
 
-  /// Drops sessions MediaMTX no longer lists, for phones that left without
-  /// closing. A new session gets a grace period before it must be listed.
-  public func prune(activeIDs: Set<String>, now: Date = Date(), grace: TimeInterval = 10) {
+  /// Drops the oldest sessions when MediaMTX reads fewer WebRTC readers than
+  /// are tracked, for phones that left without closing. This compares counts,
+  /// not ids: the WHEP Location header carries a secret, while MediaMTX's API
+  /// lists a different session uuid. A new session gets a grace period.
+  public func prune(liveCount: Int, now: Date = Date(), grace: TimeInterval = 10) {
     lock.lock()
-    sessions = sessions.filter { id, since in
-      activeIDs.contains(id) || now.timeIntervalSince(since) < grace
+    let excess = sessions.count - max(0, liveCount)
+    if excess > 0 {
+      let settled = sessions.filter { now.timeIntervalSince($0.value) >= grace }
+        .sorted { $0.value < $1.value }
+      for (id, _) in settled.prefix(excess) {
+        sessions.removeValue(forKey: id)
+      }
     }
     lock.unlock()
   }

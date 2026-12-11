@@ -363,6 +363,11 @@ struct RunningTab: View {
         .accessibilityLabel("Listening now")
         .accessibilityValue("\(model.listeners)")
         .accessibilityAddTraits(.updatesFrequently)
+#if APPSTORE
+        if !model.isPro {
+          UpgradeNote()
+        }
+#endif
       }
 
       Card {
@@ -381,11 +386,6 @@ struct RunningTab: View {
         }
         .padding(.top, 4)
       }
-#if APPSTORE
-      if model.turnedAway {
-        UpgradeNote()
-      }
-#endif
       if model.hasPendingChanges {
         WarningBanner(
           text:

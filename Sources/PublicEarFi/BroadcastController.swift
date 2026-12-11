@@ -82,7 +82,8 @@ final class BroadcastController {
   private var pageHost = ""
 #if APPSTORE
   /// Caps concurrent listeners on the free version. See ProStore.
-  private let listenerAdmission = ListenerAdmission()
+  /// Starts at the free limit, so it fails closed until Pro is verified.
+  private let listenerAdmission = ListenerAdmission(cap: ListenerAdmission.freeLimit)
   /// A phone was turned away. Called on the main queue.
   var onListenerRefused: (() -> Void)?
 
@@ -813,11 +814,8 @@ final class BroadcastController {
       self.onListeners?(snapshot.webrtcListeners)
     }
 #if APPSTORE
-    // Free up slots of phones that left without closing their session. If
-    // MediaMTX counts readers but names none, leave the slots alone.
-    if snapshot.webrtcListeners == 0 || !snapshot.webrtcSessionIDs.isEmpty {
-      listenerAdmission.prune(activeIDs: snapshot.webrtcSessionIDs)
-    }
+    // Free up slots of phones that left without closing their session.
+    listenerAdmission.prune(liveCount: snapshot.webrtcListeners)
 #endif
     if stall.observe(bytes: snapshot.bytesReceived, now: Date()) {
       publishHealth(HealthText.stalled(time: clock(Date())))

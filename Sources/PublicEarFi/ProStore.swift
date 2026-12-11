@@ -1,6 +1,7 @@
 #if APPSTORE
   import Combine
   import Foundation
+  import PublicEarFiCore
   import StoreKit
 
   /// RoomCast Pro for the App Store build. The free app lets 3 phones listen
@@ -14,7 +15,7 @@
     static let lifetimeID = "RoomCast_Mac_Pro_lifetime"
     static let productIDs = [monthlyID, yearlyID, lifetimeID]
     /// Concurrent listeners allowed without RoomCast Pro.
-    static let freeListenerLimit = 3
+    static let freeListenerLimit = ListenerAdmission.freeLimit
 
     @Published private(set) var products: [Product] = []
     @Published private(set) var isPro = false
