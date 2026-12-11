@@ -354,7 +354,7 @@ struct RunningTab: View {
           }
         }
         HStack(alignment: .firstTextBaseline) {
-          SectionLabel(text: listeningLabel)
+          SectionLabel(text: LocalizedStringKey(listeningLabel))
           Spacer(minLength: 0)
           Text("\(model.listeners)")
             .font(.system(size: 32, weight: .bold))
