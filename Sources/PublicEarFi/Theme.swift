@@ -13,6 +13,12 @@ enum AppStyle: String, CaseIterable, Identifiable {
 
   var id: String { rawValue }
 
+  /// The saved style, for code outside SwiftUI views such as PDF export.
+  static var saved: AppStyle {
+    let raw = UserDefaults.standard.string(forKey: storageKey)
+    return raw.flatMap(AppStyle.init(rawValue:)) ?? .standard
+  }
+
   var title: String {
     switch self {
     case .standard: return "Standard"
@@ -217,6 +223,7 @@ struct StandardProminentButtonStyle: ButtonStyle {
   func makeBody(configuration: Configuration) -> some View {
     configuration.label
       .foregroundStyle(label)
+      .padding(.horizontal, 14)
       .padding(.vertical, 8)
       .background(fill)
       .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))

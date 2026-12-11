@@ -26,13 +26,15 @@ struct RootView: View {
           .padding(.horizontal, 14)
           .padding(.top, theme.showsBackdrop ? 0 : 14)
           .padding(.bottom, 12)
-          .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+          .frame(maxWidth: .infinity, alignment: .top)
           .background(theme.window)
       }
       .padding(.horizontal, 20)
       .padding(.bottom, 16)
     }
-    .frame(maxWidth: .infinity, maxHeight: .infinity)
+    // Ideal height follows the cards; the window is sized to its content.
+    .frame(width: 560)
+    .fixedSize(horizontal: false, vertical: true)
     .navigationTitle("RoomCast")
     .background {
       // Zero size so this AppKit view cannot paint over the hero.
@@ -303,8 +305,11 @@ struct RunningTab: View {
                   .helperText()
                   .textSelection(.enabled)
               }
-              TintedPushButton(linkCopied ? "Copied" : "Copy link") { copyListenerLink() }
-                .disabled(model.listenerURL == nil)
+              HStack {
+                Spacer(minLength: 0)
+                TintedPushButton(linkCopied ? "Copied" : "Copy link") { copyListenerLink() }
+                  .disabled(model.listenerURL == nil)
+              }
               if model.settings.urlStyle == .localHostname {
                 Text("Some Android phones can't open .local addresses.")
                   .helperText()
@@ -326,24 +331,28 @@ struct RunningTab: View {
           }
         }
         HStack {
+          Spacer(minLength: 0)
           TintedPushButton("Open PDF QR Poster", textColor: .white) {
             model.openQuickPosterPDF()
           }
           .disabled(model.listenerURL == nil)
           .help("Save a PDF of the QR poster and open it. Print that PDF yourself.")
-          Spacer(minLength: 0)
         }
         if model.rankedNetworks.count > 1 {
-          Picker("Address", selection: addressBinding) {
-            Text("Auto").tag(nil as String?)
-            ForEach(model.rankedNetworks) { candidate in
-              Text("\(candidate.name) \(candidate.address)").tag(Optional(candidate.address))
+          HStack {
+            Spacer(minLength: 0)
+            Picker("Address", selection: addressBinding) {
+              Text("Auto").tag(nil as String?)
+              ForEach(model.rankedNetworks) { candidate in
+                Text("\(candidate.name) \(candidate.address)").tag(Optional(candidate.address))
+              }
             }
+            .frame(maxWidth: 280)
           }
-          .frame(maxWidth: 280)
         }
-        VStack(alignment: .leading, spacing: 0) {
+        HStack(alignment: .firstTextBaseline) {
           SectionLabel(text: "Listening now")
+          Spacer(minLength: 0)
           Text("\(model.listeners)")
             .font(.system(size: 32, weight: .bold))
         }
@@ -355,14 +364,17 @@ struct RunningTab: View {
 
       Card {
         SectionLabel(text: "Support RoomCast")
-        SupportLinks()
+        HStack {
+          Spacer(minLength: 0)
+          SupportLinks()
+        }
         SectionLabel(text: "Help")
           .padding(.top, 10)
         HStack(spacing: 10) {
+          Spacer(minLength: 0)
           TintedPushButton("Getting Started") { model.reopenGettingStarted() }
           TintedPushButton("FAQ") { model.openFAQ() }
           TintedPushButton("Troubleshooting") { model.openTroubleshooting() }
-          Spacer(minLength: 0)
         }
         .padding(.top, 4)
       }
@@ -380,7 +392,9 @@ struct RunningTab: View {
   }
 
   private var sourceButton: some View {
-    TintedPushButton("Change Sound Source") { model.openSettings() }
+    HStack {
+      Spacer(minLength: 0)
+      TintedPushButton("Change Sound Source") { model.openSettings() }
       .disabled(sourceLocked)
       .help(
         sourceLocked
@@ -394,6 +408,7 @@ struct RunningTab: View {
             .help("Stop broadcasting to change source")
         }
       }
+    }
   }
 
   private var statusDot: some View {
@@ -578,9 +593,7 @@ struct SupportLinks: View {
       TintedLinkButton("Patreon", destination: AppLinks.patreon, showsHeart: true)
       TintedLinkButton(
         "Buy Me a Coffee", destination: AppLinks.buyMeACoffee, showsHeart: true)
-      Spacer(minLength: 0)
     }
-    .frame(maxWidth: .infinity, alignment: .leading)
   }
 }
 
@@ -591,20 +604,30 @@ struct GreenPushButton: View {
   var fill: Color
   var action: () -> Void
 
+  private let usesDefaultFill: Bool
+  @Environment(\.roomCastTheme) private var theme
+
   init(
-    _ title: LocalizedStringKey, fill: Color = AppChrome.primary, action: @escaping () -> Void
+    _ title: LocalizedStringKey, fill: Color? = nil, action: @escaping () -> Void
   ) {
     self.title = title
-    self.fill = fill
+    self.fill = fill ?? AppChrome.primary
+    self.usesDefaultFill = fill == nil
     self.action = action
   }
 
   var body: some View {
-    Button(action: action) {
-      SolidGreenLabel(title: title, large: false, fill: fill)
+    if !theme.isDisco && usesDefaultFill {
+      Button(title, action: action)
+        .buttonStyle(
+          StandardProminentButtonStyle(fill: theme.accent, label: theme.onAccent))
+    } else {
+      Button(action: action) {
+        SolidGreenLabel(title: title, large: false, fill: fill)
+      }
+      .buttonStyle(.plain)
+      .modifier(DarkFocusRing())
     }
-    .buttonStyle(.plain)
-    .modifier(DarkFocusRing())
   }
 }
 
@@ -884,6 +907,7 @@ struct WarningBanner: View {
 
 struct SettingsTab: View {
   @EnvironmentObject private var model: AppModel
+  @Environment(\.roomCastTheme) private var theme
   @AppStorage(AppStyle.storageKey) private var appStyleRaw = AppStyle.standard.rawValue
   @State private var confirmReset = false
   @State private var closeSettingsRequest = 0
@@ -900,7 +924,7 @@ struct SettingsTab: View {
       Divider()
       settingsDetail
     }
-    .background(AppChrome.window)
+    .background(theme.window)
     .background(CloseSettingsWindow(request: closeSettingsRequest))
     .background(
       EscapeCloser {
@@ -949,7 +973,9 @@ struct SettingsTab: View {
           .textFieldStyle(.plain)
       }
       .padding(8)
-      .background(RoundedRectangle(cornerRadius: 8).fill(Color.white.opacity(0.08)))
+      .background(
+        RoundedRectangle(cornerRadius: 8)
+          .fill(theme.isDisco ? Color.white.opacity(0.08) : Color.primary.opacity(0.06)))
       .padding(.horizontal, 12)
       .padding(.top, 10)
       .padding(.bottom, 8)
@@ -959,22 +985,27 @@ struct SettingsTab: View {
           Label {
             Text(pane.title)
           } icon: {
-            SettingsSidebarIcon(symbol: pane.symbol, tint: pane.tint)
+            SettingsSidebarIcon(
+              symbol: pane.symbol, tint: theme.isDisco ? pane.tint : theme.accent,
+              glyph: theme.isDisco ? .white : theme.onAccent)
           }
           .tag(pane)
           .listRowBackground(
             RoundedRectangle(cornerRadius: 8, style: .continuous)
-              .fill(selected == pane ? AppChrome.primary.opacity(0.28) : Color.clear)
+              .fill(
+                selected == pane
+                  ? (theme.isDisco ? AppChrome.primary.opacity(0.28) : theme.accent.opacity(0.18))
+                  : Color.clear)
               .padding(.horizontal, 4)
           )
         }
       }
       .listStyle(.sidebar)
       .scrollContentBackground(.hidden)
-      .tint(AppChrome.primary)
-      .accentColor(AppChrome.primary)
+      .tint(theme.isDisco ? AppChrome.primary : theme.accent)
+      .accentColor(theme.isDisco ? AppChrome.primary : theme.accent)
     }
-    .background(AppChrome.window)
+    .background(theme.window)
     .frame(maxHeight: .infinity, alignment: .top)
   }
 
@@ -988,7 +1019,8 @@ struct SettingsTab: View {
             if let issue = validate(model.settings).first {
               Text(issue.message)
                 .font(.system(size: 13))
-                .foregroundStyle(Color(red: 1, green: 0.62, blue: 0.58))
+                .foregroundStyle(
+                  theme.isDisco ? Color(red: 1, green: 0.62, blue: 0.58) : Color(nsColor: .systemRed))
                 .fixedSize(horizontal: false, vertical: true)
             }
           }
@@ -996,11 +1028,12 @@ struct SettingsTab: View {
           .frame(maxWidth: .infinity, alignment: .leading)
           .background(
             RoundedRectangle(cornerRadius: 12, style: .continuous)
-              .fill(AppChrome.card)
+              .fill(theme.card)
           )
           .overlay(
             RoundedRectangle(cornerRadius: 12, style: .continuous)
-              .stroke(Color.white.opacity(0.08), lineWidth: 1)
+              .stroke(
+                theme.isDisco ? Color.white.opacity(0.08) : theme.cardBorder, lineWidth: 1)
           )
           .padding(.horizontal, 24)
           .padding(.bottom, 16)
@@ -1011,7 +1044,8 @@ struct SettingsTab: View {
       .frame(maxWidth: .infinity, maxHeight: .infinity)
       settingsSaveRow
     }
-    .background(AppChrome.window)
+    .background(theme.window)
+    .modifier(StandardTextColor(theme: theme))
     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
   }
 
@@ -1019,10 +1053,10 @@ struct SettingsTab: View {
     VStack(alignment: .leading, spacing: 4) {
       Text(pane.title)
         .font(.system(size: 15, weight: .semibold))
-        .foregroundStyle(.white)
+        .foregroundStyle(theme.isDisco ? Color.white : theme.primaryText)
       Text(pane.description)
         .font(.system(size: 12))
-        .foregroundStyle(AppChrome.helper)
+        .foregroundStyle(theme.helper)
         .fixedSize(horizontal: false, vertical: true)
     }
     .frame(maxWidth: .infinity, alignment: .leading)
@@ -1062,9 +1096,11 @@ struct SettingsTab: View {
     }
     .padding(.horizontal, 16)
     .padding(.vertical, 10)
-    .background(AppChrome.window)
+    .background(theme.window)
     .overlay(alignment: .top) {
-      Rectangle().fill(AppChrome.heading.opacity(0.35)).frame(height: 1)
+      Rectangle()
+        .fill(theme.isDisco ? AppChrome.heading.opacity(0.35) : theme.cardBorder)
+        .frame(height: 1)
     }
   }
 
@@ -1138,7 +1174,7 @@ struct SettingsTab: View {
       Button("Use this Mac’s Wi-Fi (\(ssid))") { model.useCurrentNetworkName() }
         .buttonStyle(.plain)
         .font(.system(size: 13, weight: .semibold))
-        .foregroundStyle(AppChrome.primary)
+        .foregroundStyle(theme.isDisco ? AppChrome.primary : theme.heading)
     }
     Text(
       "Phones join this network before the listen code works. Leave it blank to print a line you can write in. Use this Mac’s Wi-Fi only when that is the network people will join."
@@ -1256,7 +1292,7 @@ struct SettingsTab: View {
     case .available(let version, let notes, _, let osNote):
       Text("Version \(version) is available")
         .font(.system(size: 13, weight: .semibold))
-        .foregroundStyle(.white)
+        .foregroundStyle(theme.isDisco ? Color.white : theme.primaryText)
       if !notes.isEmpty {
         Text(notes)
           .helperText()
@@ -1530,13 +1566,14 @@ private enum SettingsPane: String, CaseIterable, Identifiable, Hashable {
 private struct SettingsSidebarIcon: View {
   var symbol: String
   var tint: Color
+  var glyph: Color = .white
   var side: CGFloat = 26
   var pointSize: CGFloat = 13
 
   var body: some View {
     Image(systemName: symbol)
       .font(.system(size: pointSize, weight: .semibold))
-      .foregroundStyle(.white)
+      .foregroundStyle(glyph)
       .frame(width: side, height: side)
       .background(RoundedRectangle(cornerRadius: side * 0.24, style: .continuous).fill(tint))
   }
@@ -1790,12 +1827,13 @@ private final class SliderDoubleClickView: NSView {
 struct LabeledRow<Content: View>: View {
   var title: String
   @ViewBuilder var content: () -> Content
+  @Environment(\.roomCastTheme) private var theme
 
   var body: some View {
     HStack(alignment: .firstTextBaseline) {
       Text(title)
         .font(.system(size: 13))
-        .foregroundStyle(AppChrome.helper)
+        .foregroundStyle(theme.helper)
         .frame(width: 120, alignment: .leading)
       content()
     }

@@ -33,6 +33,8 @@ enum PosterDocument {
 
 struct PosterTab: View {
   @EnvironmentObject private var model: AppModel
+  /// Re-renders the preview when the Style changes in Settings.
+  @AppStorage(AppStyle.storageKey) private var appStyleRaw = AppStyle.standard.rawValue
 
   var body: some View {
     HStack(alignment: .top, spacing: 16) {

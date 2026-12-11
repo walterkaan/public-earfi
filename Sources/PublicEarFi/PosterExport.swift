@@ -19,6 +19,8 @@ struct PosterRenderModel {
   var closing: String = ""
   /// Main-window mockup layout (navy header, violet strip, side-by-side cards).
   var usesQuickLayout: Bool = false
+  /// The app style when the poster was made. Standard prints Midnight & Brass.
+  var style: AppStyle = AppStyle.saved
 }
 
 struct PosterCodeBlock {
@@ -27,23 +29,63 @@ struct PosterCodeBlock {
   var lines: [String]
 }
 
-private enum PosterInk {
-  /// Header band. #1b1840
-  static let navy = Color(red: 27 / 255, green: 24 / 255, blue: 64 / 255)
-  /// Step badges, tag strip, listen card border. #8b5cf6
-  static let violet = Color(red: 139 / 255, green: 92 / 255, blue: 246 / 255)
-  /// Eyebrow over the headline. #5fe0c8
-  static let teal = Color(red: 95 / 255, green: 224 / 255, blue: 200 / 255)
-  /// Body copy. #151338
-  static let ink = Color(red: 21 / 255, green: 19 / 255, blue: 56 / 255)
-  static let muted = Color(red: 74 / 255, green: 70 / 255, blue: 112 / 255)
-  static let cardStroke = Color(red: 230 / 255, green: 227 / 255, blue: 245 / 255)
-  static let stepFill = Color(red: 243 / 255, green: 241 / 255, blue: 252 / 255)
-  static let footer = Color(red: 138 / 255, green: 134 / 255, blue: 168 / 255)
+/// Poster colours. Disco is the original navy, violet and teal. Standard is
+/// Midnight & Brass, always in its light (print) colours.
+private struct PosterInk {
+  var background: Color
+  var header: Color
+  var eyebrow: Color
+  var strip: Color
+  var stripText: Color
+  var badge: Color
+  var ink: Color
+  var muted: Color
+  var cardStroke: Color
+  var accentStroke: Color
+  var stepFill: Color
+  var footer: Color
+
+  static func palette(for style: AppStyle) -> PosterInk {
+    style == .standard ? .standard : .disco
+  }
+
+  static let disco = PosterInk(
+    background: .white,
+    header: Color(red: 27 / 255, green: 24 / 255, blue: 64 / 255),
+    eyebrow: Color(red: 95 / 255, green: 224 / 255, blue: 200 / 255),
+    strip: Color(red: 139 / 255, green: 92 / 255, blue: 246 / 255),
+    stripText: .white,
+    badge: Color(red: 139 / 255, green: 92 / 255, blue: 246 / 255),
+    ink: Color(red: 21 / 255, green: 19 / 255, blue: 56 / 255),
+    muted: Color(red: 74 / 255, green: 70 / 255, blue: 112 / 255),
+    cardStroke: Color(red: 230 / 255, green: 227 / 255, blue: 245 / 255),
+    accentStroke: Color(red: 139 / 255, green: 92 / 255, blue: 246 / 255),
+    stepFill: Color(red: 243 / 255, green: 241 / 255, blue: 252 / 255),
+    footer: Color(red: 138 / 255, green: 134 / 255, blue: 168 / 255)
+  )
+
+  /// Print-friendly: ivory page, navy header and step badges, brass rules,
+  /// brass label text.
+  static let standard = PosterInk(
+    background: Color(nsColor: MidnightBrass.hex(0xF7F4EE)),
+    header: Color(nsColor: MidnightBrass.navy),
+    eyebrow: Color(nsColor: MidnightBrass.brass),
+    strip: Color(nsColor: MidnightBrass.navy),
+    stripText: Color(nsColor: MidnightBrass.hex(0xF7F4EE)),
+    badge: Color(nsColor: MidnightBrass.navy),
+    ink: Color(nsColor: MidnightBrass.hex(0x14202F)),
+    muted: Color(nsColor: MidnightBrass.hex(0x56524B)),
+    cardStroke: Color(nsColor: MidnightBrass.brassHighlightLight),
+    accentStroke: Color(nsColor: MidnightBrass.navy),
+    stepFill: Color(nsColor: MidnightBrass.hex(0xEFE9DC)),
+    footer: Color(nsColor: MidnightBrass.brassText)
+  )
 }
 
 struct PosterPage: View {
   var model: PosterRenderModel
+
+  private var ink: PosterInk { PosterInk.palette(for: model.style) }
 
   var body: some View {
     if model.usesQuickLayout {
@@ -71,11 +113,21 @@ struct PosterPage: View {
       quickHeader
       Text(PosterBuilder.scanTagline)
         .font(.system(size: 18, weight: .heavy))
-        .foregroundStyle(.white)
+        .foregroundStyle(ink.stripText)
         .multilineTextAlignment(.center)
         .frame(maxWidth: .infinity)
         .padding(.vertical, 12)
-        .background(PosterInk.violet)
+        .background(ink.strip)
+        .overlay(alignment: .top) {
+          if model.style == .standard {
+            Rectangle().fill(Color(nsColor: MidnightBrass.brassHighlightLight)).frame(height: 3)
+          }
+        }
+        .overlay(alignment: .bottom) {
+          if model.style == .standard {
+            Rectangle().fill(Color(nsColor: MidnightBrass.brassHighlightLight)).frame(height: 3)
+          }
+        }
       HStack(alignment: .top, spacing: gap) {
         ForEach(Array(model.codes.enumerated()), id: \.offset) { index, code in
           quickCard(code: code, index: index, qrSide: qrSide, accent: !hasWiFi || index == 1)
@@ -98,8 +150,8 @@ struct PosterPage: View {
       }
     }
     .frame(width: width, height: height, alignment: .top)
-    .background(Color.white)
-    .foregroundStyle(PosterInk.ink)
+    .background(ink.background)
+    .foregroundStyle(ink.ink)
     .environment(\.colorScheme, .light)
   }
 
@@ -114,7 +166,7 @@ struct PosterPage: View {
         Text(PosterBuilder.listenEyebrow)
           .font(.system(size: 11, weight: .bold))
           .tracking(1.2)
-          .foregroundStyle(PosterInk.teal)
+          .foregroundStyle(ink.eyebrow)
         Text(model.header)
           .font(.system(size: 28, weight: .bold))
           .foregroundStyle(.white)
@@ -127,7 +179,7 @@ struct PosterPage: View {
     .padding(.horizontal, 32)
     .padding(.vertical, 22)
     .frame(maxWidth: .infinity, alignment: .leading)
-    .background(PosterInk.navy)
+    .background(ink.header)
   }
 
   private func quickCard(code: PosterCodeBlock, index: Int, qrSide: Double, accent: Bool)
@@ -142,7 +194,7 @@ struct PosterPage: View {
       stepBadge(number)
       Text(title)
         .font(.system(size: 20, weight: .bold))
-        .foregroundStyle(PosterInk.ink)
+        .foregroundStyle(ink.ink)
         .multilineTextAlignment(.center)
         .lineLimit(2)
         .minimumScaleFactor(0.7)
@@ -154,7 +206,7 @@ struct PosterPage: View {
       }
       Text(primary)
         .font(.system(size: 20, weight: .heavy))
-        .foregroundStyle(PosterInk.ink)
+        .foregroundStyle(ink.ink)
         .multilineTextAlignment(.center)
         .lineLimit(2)
         .minimumScaleFactor(0.55)
@@ -165,7 +217,7 @@ struct PosterPage: View {
       ForEach(Array(extras.enumerated()), id: \.offset) { _, line in
         Text(line)
           .font(.system(size: 13, weight: .semibold))
-          .foregroundStyle(PosterInk.muted)
+          .foregroundStyle(ink.muted)
           .multilineTextAlignment(.center)
       }
     }
@@ -173,7 +225,7 @@ struct PosterPage: View {
     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
     .background(
       RoundedRectangle(cornerRadius: 18, style: .continuous)
-        .stroke(accent ? PosterInk.violet : PosterInk.cardStroke, lineWidth: accent ? 3 : 2)
+        .stroke(accent ? ink.accentStroke : ink.cardStroke, lineWidth: accent ? 3 : 2)
     )
   }
 
@@ -186,15 +238,15 @@ struct PosterPage: View {
         HStack(spacing: 4) {
           Text("Password:")
             .font(.system(size: 14, weight: .semibold))
-            .foregroundStyle(PosterInk.muted)
+            .foregroundStyle(ink.muted)
           Text(isPasswordBlank ? "____________" : value)
             .font(.system(size: 14, weight: .bold))
-            .foregroundStyle(PosterInk.ink)
+            .foregroundStyle(ink.ink)
         }
       } else {
         Text(text)
           .font(.system(size: 14, weight: .semibold))
-          .foregroundStyle(PosterInk.muted)
+          .foregroundStyle(ink.muted)
           .multilineTextAlignment(.center)
       }
     }
@@ -207,7 +259,7 @@ struct PosterPage: View {
       stepBadge(number)
       Text(title)
         .font(.system(size: 18, weight: .bold))
-        .foregroundStyle(PosterInk.ink)
+        .foregroundStyle(ink.ink)
         .fixedSize(horizontal: false, vertical: true)
       Spacer(minLength: 0)
     }
@@ -215,7 +267,7 @@ struct PosterPage: View {
     .padding(.vertical, 14)
     .frame(maxWidth: .infinity, alignment: .leading)
     .background(
-      RoundedRectangle(cornerRadius: 18, style: .continuous).fill(PosterInk.stepFill)
+      RoundedRectangle(cornerRadius: 18, style: .continuous).fill(ink.stepFill)
     )
   }
 
@@ -228,7 +280,7 @@ struct PosterPage: View {
         .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
       Text(model.footerText)
         .font(.system(size: 12, weight: .medium))
-        .foregroundStyle(PosterInk.footer)
+        .foregroundStyle(ink.footer)
     }
     .frame(maxWidth: .infinity)
   }
@@ -238,7 +290,7 @@ struct PosterPage: View {
       .font(.system(size: 18, weight: .heavy))
       .foregroundStyle(.white)
       .frame(width: 36, height: 36)
-      .background(Circle().fill(PosterInk.violet))
+      .background(Circle().fill(ink.badge))
   }
 
   private func stepNumber(from label: String, fallback: Int) -> Int {
@@ -269,6 +321,7 @@ struct PosterPage: View {
     return VStack(spacing: 16) {
       Text(model.header)
         .font(.system(size: model.headerPoints, weight: .bold))
+        .foregroundStyle(model.style == .standard ? ink.header : Color.black)
         .multilineTextAlignment(.center)
         .lineLimit(3)
         .minimumScaleFactor(0.55)
@@ -277,7 +330,7 @@ struct PosterPage: View {
         Text(model.description)
           .font(.system(size: 16))
           .multilineTextAlignment(.center)
-          .foregroundStyle(Color(white: 0.25))
+          .foregroundStyle(model.style == .standard ? ink.muted : Color(white: 0.25))
       }
       if let qr = model.qr {
         Image(nsImage: qr)
@@ -302,13 +355,13 @@ struct PosterPage: View {
       if model.showFooter {
         Text(model.footerText)
           .font(.system(size: 11))
-          .foregroundStyle(Color(white: 0.45))
+          .foregroundStyle(model.style == .standard ? ink.footer : Color(white: 0.45))
       }
     }
     .padding(40)
     .frame(width: width, height: height, alignment: .top)
-    .background(Color.white)
-    .foregroundStyle(Color.black)
+    .background(ink.background)
+    .foregroundStyle(model.style == .standard ? ink.ink : Color.black)
     .environment(\.colorScheme, .light)
   }
 
@@ -319,13 +372,16 @@ struct PosterPage: View {
     return VStack(spacing: 8) {
       Text(model.header)
         .font(.system(size: min(model.headerPoints, 36), weight: .bold))
+        .foregroundStyle(model.style == .standard ? ink.header : Color.black)
         .multilineTextAlignment(.center)
         .lineLimit(2)
         .minimumScaleFactor(0.55)
         .frame(maxWidth: .infinity)
       ForEach(Array(model.codes.enumerated()), id: \.offset) { index, code in
         if index > 0 {
-          Divider().overlay(Color.black.opacity(0.35))
+          Divider().overlay(
+            model.style == .standard
+              ? Color(nsColor: MidnightBrass.brassHighlightLight) : Color.black.opacity(0.35))
         }
         VStack(spacing: 4) {
           Text(code.label)
@@ -357,13 +413,13 @@ struct PosterPage: View {
       if model.showFooter {
         Text(model.footerText)
           .font(.system(size: 11))
-          .foregroundStyle(Color(white: 0.45))
+          .foregroundStyle(model.style == .standard ? ink.footer : Color(white: 0.45))
       }
     }
     .padding(32)
     .frame(width: width, height: height, alignment: .top)
-    .background(Color.white)
-    .foregroundStyle(Color.black)
+    .background(ink.background)
+    .foregroundStyle(model.style == .standard ? ink.ink : Color.black)
     .environment(\.colorScheme, .light)
   }
 
