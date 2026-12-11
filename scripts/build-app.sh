@@ -92,6 +92,10 @@ if [[ "${APPSTORE:-}" == "1" && -n "${APPSTORE_PROFILE:-}" ]]; then
   cp "$APPSTORE_PROFILE" "$APP/Contents/embedded.provisionprofile"
   echo "Embedded provisioning profile"
 fi
+if [[ "${APPSTORE:-}" == "1" ]]; then
+  # App Store rejects any file carrying com.apple.quarantine (e.g. a downloaded profile).
+  xattr -cr "$APP"
+fi
 # Serve the page from the assembled app before it is signed. Notarization
 # runs the same check again on the signed copy.
 "$ROOT/scripts/check-listener-page.sh" "$APP"
