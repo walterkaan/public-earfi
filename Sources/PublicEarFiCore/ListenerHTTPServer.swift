@@ -18,6 +18,8 @@ public final class ListenerHTTPServer: @unchecked Sendable {
 
   private let bindAddress: String
   private let upstreamPort: Int
+  /// Set only by the App Store build, to cap concurrent listeners.
+  private let admission: ListenerAdmission?
   private let lock = NSLock()
   private var title: String
   private var host: String
@@ -32,8 +34,10 @@ public final class ListenerHTTPServer: @unchecked Sendable {
     title: String,
     streamName: String,
     host: String = "",
-    bindAddress: String = "0.0.0.0"
+    bindAddress: String = "0.0.0.0",
+    admission: ListenerAdmission? = nil
   ) {
+    self.admission = admission
     self.boundPort = port
     self.upstreamPort = upstreamPort
     self.title = title
@@ -169,7 +173,10 @@ public final class ListenerHTTPServer: @unchecked Sendable {
         contentLength: body.count
       )
     case .titleJSON:
-      let body = Data(ListenerPage.json(title: current.title, host: current.host).utf8)
+      let body = Data(
+        ListenerPage.json(
+          title: current.title, host: current.host, full: admission?.isFull ?? false
+        ).utf8)
       writeResponse(
         client, status: 200, reason: "OK",
         headers: [
@@ -217,6 +224,24 @@ public final class ListenerHTTPServer: @unchecked Sendable {
   }
 
   private func proxy(_ client: Int32, request: Incoming, upstreamPath: String) {
+    var slot: ListenerAdmission.Token?
+    if let admission {
+      let bare = upstreamPath.split(separator: "?", maxSplits: 1).first.map(String.init) ?? ""
+      let verb = request.method.uppercased()
+      if verb == "POST", bare.hasSuffix(ListenerPage.whepPath) {
+        // A new phone asking to listen. Refuse before MediaMTX hears of it.
+        guard let granted = admission.reserve() else {
+          writeFull(client)
+          return
+        }
+        slot = granted
+      } else if verb == "DELETE", let id = bare.split(separator: "/").last {
+        admission.release(sessionID: String(id))
+      }
+    }
+    defer {
+      if let slot, let admission { admission.cancel(slot) }
+    }
     let upstream = openStreamSocket()
     if upstream < 0 {
       writeUnavailable(client)
@@ -262,6 +287,13 @@ public final class ListenerHTTPServer: @unchecked Sendable {
       writeUnavailable(client)
       return
     }
+    if let slot, let admission {
+      if response.status == 201 {
+        admission.confirm(slot, sessionID: sessionID(in: response.headers))
+      } else {
+        admission.cancel(slot)
+      }
+    }
     var headers: [(String, String)] = []
     for (name, value) in response.headers where shouldForwardResponse(name) {
       headers.append((name, value))
@@ -269,6 +301,29 @@ public final class ListenerHTTPServer: @unchecked Sendable {
     writeResponse(
       client, status: response.status, reason: response.reason,
       headers: headers, body: response.body, contentLength: response.body.count
+    )
+  }
+
+  /// The WHEP session id is the last part of the Location header. Without
+  /// one the slot is held under a made-up id until MediaMTX stops listing it.
+  private func sessionID(in headers: [(String, String)]) -> String {
+    for (name, value) in headers where name.lowercased() == "location" {
+      let bare = value.split(separator: "?", maxSplits: 1).first.map(String.init) ?? value
+      if let id = bare.split(separator: "/").last { return String(id) }
+    }
+    return "unknown-\(UUID().uuidString)"
+  }
+
+  /// 400 with a JSON error, which MediaMTX's reader.js shows as the failure.
+  private func writeFull(_ client: Int32) {
+    let body = Data("{\"error\":\"roomcast-full\"}".utf8)
+    writeResponse(
+      client, status: 400, reason: "Bad Request",
+      headers: [
+        ("Content-Type", "application/json; charset=utf-8"),
+        ("Cache-Control", "no-store"),
+      ],
+      body: body, contentLength: body.count
     )
   }
 

@@ -48,9 +48,10 @@ public enum ListenerPage {
     return .notFound
   }
 
-  public static func json(title: String, host: String = "") -> String {
-    var object: [String: String] = ["title": title]
+  public static func json(title: String, host: String = "", full: Bool = false) -> String {
+    var object: [String: Any] = ["title": title]
     if !host.isEmpty { object["host"] = host }
+    if full { object["full"] = true }
     guard
       let data = try? JSONSerialization.data(withJSONObject: object),
       let text = String(data: data, encoding: .utf8)
@@ -240,6 +241,7 @@ public enum ListenerPage {
       const pauseLabel="\(pauseLabel)";
       const tapLabel="\(tapLabel)";
       const waitingText="\(Self.pageCopy("waiting"))";
+      const fullText="\(Self.pageCopy("full"))";
       let reader=null;
       let audioCtx=null;
       let analyser=null;
@@ -552,6 +554,14 @@ public enum ListenerPage {
             liveEl.classList.remove("on");
             if(retryTimer!==null)clearTimeout(retryTimer);
             retryTimer=setTimeout(connect,1500);
+            // A host on the free version turns away phones past its limit.
+            fetch("\(titlePath)",{cache:"no-store"}).then((res)=>res.json()).then((data)=>{
+              if(ticket!==generation||connected||!data||!data.full)return;
+              setMessage(fullText);
+              if(reader!==null){try{reader.close();}catch(err){}reader=null;}
+              if(retryTimer!==null)clearTimeout(retryTimer);
+              retryTimer=setTimeout(connect,8000);
+            }).catch(()=>{});
           },
           onTrack:(evt)=>{
             if(ticket!==generation)return;

@@ -5,12 +5,18 @@ public struct PathSnapshot: Equatable {
   public var bytesReceived: UInt64
   public var bytesSent: UInt64
   public var webrtcListeners: Int
+  /// Ids of the WebRTC sessions reading this path, when MediaMTX names them.
+  public var webrtcSessionIDs: Set<String>
 
-  public init(ready: Bool, bytesReceived: UInt64, bytesSent: UInt64, webrtcListeners: Int) {
+  public init(
+    ready: Bool, bytesReceived: UInt64, bytesSent: UInt64, webrtcListeners: Int,
+    webrtcSessionIDs: Set<String> = []
+  ) {
     self.ready = ready
     self.bytesReceived = bytesReceived
     self.bytesSent = bytesSent
     self.webrtcListeners = webrtcListeners
+    self.webrtcSessionIDs = webrtcSessionIDs
   }
 }
 
@@ -43,12 +49,15 @@ public enum MediaMTXAPI {
   private static func snapshot(from object: [String: Any]) -> PathSnapshot {
     let ready = (object["ready"] as? Bool) == true || (object["online"] as? Bool) == true
     let readers = object["readers"] as? [[String: Any]] ?? []
-    let listeners = readers.filter { ($0["type"] as? String) == "webRTCSession" }.count
+    let sessions = readers.filter { ($0["type"] as? String) == "webRTCSession" }
+    let listeners = sessions.count
+    let ids = Set(sessions.compactMap { $0["id"] as? String })
     return PathSnapshot(
       ready: ready,
       bytesReceived: integer(object["inboundBytes"]) ?? integer(object["bytesReceived"]) ?? 0,
       bytesSent: integer(object["outboundBytes"]) ?? integer(object["bytesSent"]) ?? 0,
-      webrtcListeners: listeners
+      webrtcListeners: listeners,
+      webrtcSessionIDs: ids
     )
   }
 

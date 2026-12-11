@@ -36,6 +36,8 @@ enum CoreResources {
       "keepOpen": "Keep this screen open. Earbuds work best.",
       "play": "Play",
       "pause": "Pause",
+      "full":
+        "This broadcast is full (3 listeners on the free version). Ask the host to upgrade to RoomCast Pro.",
     ]
     guard let url = file(name: "ListenerPage.en", extension: "json", searching: root),
       let data = try? Data(contentsOf: url),

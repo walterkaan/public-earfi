@@ -46,6 +46,9 @@ struct RootView: View {
     .onAppear { model.onAppear() }
     .sheet(isPresented: $model.showWhy) { WhySheet() }
     .sheet(isPresented: $model.showQR) { QRSheet() }
+#if APPSTORE
+    .sheet(isPresented: $model.showPaywall) { PaywallSheet(pro: model.pro) }
+#endif
     .alert("Allow incoming connections?", isPresented: $model.showFirewall) {
       Button("Continue") { model.confirmFirewallAndStart() }
       Button("Cancel", role: .cancel) {}
@@ -378,6 +381,11 @@ struct RunningTab: View {
         }
         .padding(.top, 4)
       }
+#if APPSTORE
+      if model.turnedAway {
+        UpgradeNote()
+      }
+#endif
       if model.hasPendingChanges {
         WarningBanner(
           text:
@@ -1248,6 +1256,9 @@ struct SettingsTab: View {
     }
     Text("Standard follows the Mac's light or dark appearance. Disco is the colourful dark look.")
       .helperText()
+#if APPSTORE
+    ProSettingsRow(pro: model.pro)
+#endif
     Toggle("Keep Mac awake while broadcasting", isOn: awakeBinding)
     Text(
       "Closing the laptop lid will still sleep the Mac unless it is on power with an external display."

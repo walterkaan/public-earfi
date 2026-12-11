@@ -93,3 +93,69 @@ TestFlight after processing. Nothing is submitted for review until you choose it
 Privacy answers (the App Store build sends no usage data), the export
 compliance question (the app uses encryption only for standard networking;
 answer for yourself), screenshots and the description.
+
+## RoomCast Pro (in-app purchases)
+
+The App Store build (`APPSTORE=1`) limits a broadcast to 3 phones listening at
+once. RoomCast Pro lifts the limit. The direct (DMG) build has no limit and no
+StoreKit code.
+
+Products for `channel.roomcast.mac`:
+
+| Product ID | Type |
+| --- | --- |
+| `RoomCastMac_Monthly` | auto-renewable subscription |
+| `RoomCastMac_Yearly` | auto-renewable subscription (same group) |
+| `RoomCast_Mac_Pro_lifetime` | non-consumable |
+
+Owning any of the three means Pro, unless the transaction is revoked or the
+subscription has expired. The app checks `Transaction.currentEntitlements` at
+launch, hourly, and on every `Transaction.updates` event. Settings > General >
+RoomCast Pro (and the Upgrade note on the main window) opens the paywall, which
+also has Restore Purchases.
+
+How the limit works: the app's listener page server (the one on the public
+port) asks before it passes a phone's WebRTC offer to MediaMTX. Past the limit it
+answers 400, and the phone's page shows "This broadcast is full…". MediaMTX
+never sees that phone. Buying or restoring Pro lifts the limit at once, with no
+restart; phones that were refused reconnect by themselves within about 8 seconds.
+Phones already connected are never kicked.
+
+### Testing
+
+`RoomCast.storekit` in the repo root holds the three products with placeholder
+prices. A SwiftPM app has no Xcode scheme, so the StoreKit configuration cannot
+be attached to a run. Test one of these ways:
+
+- **Xcode:** File > Open the package folder, edit the `RoomCast` scheme, set
+  Options > StoreKit Configuration to `RoomCast.storekit`, and run an
+  `APPSTORE=1` build from Xcode (add `-DAPPSTORE` under Other Swift Flags, or
+  open the package with that flag). Use Debug > StoreKit > Manage Transactions
+  to expire or refund.
+- **Sandbox tester (works with the built app):** in App Store Connect > Users and
+  Access > Sandbox, create a tester. Build with `APPSTORE=1` and sign with the
+  development or distribution certificate and the Mac App Store profile (so the
+  app has the in-app purchase capability). Sign in to the tester under System
+  Settings > Developer > Sandbox account (or when the purchase sheet asks). Sandbox
+  subscriptions renew every few minutes: monthly about 5 minutes, yearly about
+  1 hour, and they stop after a handful of renewals, which tests expiry.
+- **TestFlight** builds use the sandbox too, once the products are attached to the
+  build in App Store Connect.
+
+Quick check: connect 4 phones to a free build. The 4th shows "This broadcast is
+full…" and the Mac shows the Upgrade note. Buy with the sandbox tester and the 4th
+phone connects.
+
+### App Store Connect checklist
+
+- Paid Apps Agreement accepted, with banking and tax info.
+- Subscription group (e.g. "RoomCast Pro") containing Monthly and Yearly; yearly
+  ranked above monthly. Give the group and each product a display name and
+  description, a price, and review screenshot (the paywall).
+- Lifetime non-consumable with name, description, price and review screenshot.
+- Attach the products to the app version when submitting.
+- Terms of Use and Privacy Policy links (the paywall links to
+  roomcast.channel/terms and roomcast.channel/privacy). Put the privacy URL in the
+  app record and mention the terms link in the description or use the standard
+  Apple EULA.
+

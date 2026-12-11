@@ -1,0 +1,135 @@
+#if APPSTORE
+  import Combine
+  import Foundation
+  import StoreKit
+
+  /// RoomCast Pro for the App Store build. The free app lets 3 phones listen
+  /// at once. A monthly or yearly subscription, or the lifetime purchase,
+  /// removes the limit. StoreKit 2 only; nothing leaves the Mac except what
+  /// StoreKit itself sends to Apple.
+  @MainActor
+  final class ProStore: ObservableObject {
+    static let monthlyID = "RoomCastMac_Monthly"
+    static let yearlyID = "RoomCastMac_Yearly"
+    static let lifetimeID = "RoomCast_Mac_Pro_lifetime"
+    static let productIDs = [monthlyID, yearlyID, lifetimeID]
+    /// Concurrent listeners allowed without RoomCast Pro.
+    static let freeListenerLimit = 3
+
+    @Published private(set) var products: [Product] = []
+    @Published private(set) var isPro = false
+    @Published private(set) var isLoadingProducts = false
+    /// Product id of a purchase in progress.
+    @Published private(set) var purchasing: String?
+    @Published var message: String?
+
+    private var updatesTask: Task<Void, Never>?
+    private var recheckTask: Task<Void, Never>?
+
+    init() {
+      // Renewals, refunds, Ask to Buy approvals and purchases made on another Mac.
+      updatesTask = Task { [weak self] in
+        for await result in StoreKit.Transaction.updates {
+          await self?.handle(result)
+        }
+      }
+      // A subscription can lapse with no update, so look again now and then.
+      recheckTask = Task { [weak self] in
+        await self?.refreshEntitlements()
+        while !Task.isCancelled {
+          try? await Task.sleep(nanoseconds: 3_600_000_000_000)
+          await self?.refreshEntitlements()
+        }
+      }
+      Task { await loadProducts() }
+    }
+
+    func loadProducts() async {
+      isLoadingProducts = true
+      defer { isLoadingProducts = false }
+      do {
+        let loaded = try await Product.products(for: Self.productIDs)
+        products = loaded.sorted {
+          (Self.productIDs.firstIndex(of: $0.id) ?? 99)
+            < (Self.productIDs.firstIndex(of: $1.id) ?? 99)
+        }
+        if products.isEmpty {
+          message = "The App Store did not return RoomCast Pro. Try again in a moment."
+        }
+      } catch {
+        message = "Could not load prices: \(error.localizedDescription)"
+      }
+    }
+
+    func purchase(_ product: Product) async {
+      purchasing = product.id
+      message = nil
+      defer { purchasing = nil }
+      do {
+        switch try await product.purchase() {
+        case .success(let result):
+          if case .verified(let transaction) = result {
+            await transaction.finish()
+            await refreshEntitlements()
+          } else {
+            message = "The App Store could not verify that purchase."
+          }
+        case .pending:
+          message = "The purchase is waiting for approval."
+        case .userCancelled:
+          break
+        @unknown default:
+          break
+        }
+      } catch {
+        message = error.localizedDescription
+      }
+    }
+
+    func restore() async {
+      message = nil
+      do {
+        try await AppStore.sync()
+        await refreshEntitlements()
+        message = isPro ? nil : "No RoomCast Pro purchase was found for this Apple ID."
+      } catch {
+        message = "Could not restore purchases: \(error.localizedDescription)"
+      }
+    }
+
+    private func handle(_ result: VerificationResult<StoreKit.Transaction>) async {
+      guard case .verified(let transaction) = result else { return }
+      await transaction.finish()
+      await refreshEntitlements()
+    }
+
+    /// Pro when any of the three products is owned and not revoked or expired.
+    func refreshEntitlements() async {
+      var owned = false
+      for await result in StoreKit.Transaction.currentEntitlements {
+        guard case .verified(let transaction) = result,
+          Self.productIDs.contains(transaction.productID)
+        else { continue }
+        if transaction.revocationDate != nil { continue }
+        if let expires = transaction.expirationDate, expires < Date() { continue }
+        owned = true
+      }
+      if owned != isPro { isPro = owned }
+    }
+
+    /// "per month", "per year" or a one-time purchase.
+    static func periodText(for product: Product) -> String {
+      guard let period = product.subscription?.subscriptionPeriod else {
+        return "One-time purchase, yours to keep"
+      }
+      let count = period.value
+      switch period.unit {
+      case .day: return count == 1 ? "per day" : "every \(count) days"
+      case .week: return count == 1 ? "per week" : "every \(count) weeks"
+      case .month: return count == 1 ? "per month" : "every \(count) months"
+      case .year: return count == 1 ? "per year" : "every \(count) years"
+      @unknown default: return ""
+      }
+    }
+  }
+#endif

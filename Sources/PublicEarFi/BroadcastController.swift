@@ -80,9 +80,25 @@ final class BroadcastController {
   private var listenerServer: ListenerHTTPServer?
   private var pageTitle = "RoomCast Broadcast"
   private var pageHost = ""
+#if APPSTORE
+  /// Caps concurrent listeners on the free version. See ProStore.
+  private let listenerAdmission = ListenerAdmission()
+  /// A phone was turned away. Called on the main queue.
+  var onListenerRefused: (() -> Void)?
+
+  /// nil lifts the limit. Applies to the next phone, at any time.
+  func setListenerCap(_ cap: Int?) {
+    listenerAdmission.setCap(cap)
+  }
+#endif
 
   init(logger: FileLogger) {
     self.logger = logger
+#if APPSTORE
+    listenerAdmission.setRefusalHandler { [weak self] in
+      DispatchQueue.main.async { self?.onListenerRefused?() }
+    }
+#endif
   }
 
   func setInputGain(_ db: Double) {
@@ -415,6 +431,17 @@ final class BroadcastController {
   private func startListenerPage(settings: AppSettings) -> ListenerStart {
     let upstream = MediaMTXConfigWriter.webrtcHTTPPort(
       listenerPort: settings.listenerPort, icePort: settings.icePort)
+#if APPSTORE
+    listenerAdmission.reset()
+    let server = ListenerHTTPServer(
+      port: settings.listenerPort,
+      upstreamPort: upstream,
+      title: pageTitle,
+      streamName: settings.streamName,
+      host: pageHost,
+      admission: listenerAdmission
+    )
+#else
     let server = ListenerHTTPServer(
       port: settings.listenerPort,
       upstreamPort: upstream,
@@ -422,6 +449,7 @@ final class BroadcastController {
       streamName: settings.streamName,
       host: pageHost
     )
+#endif
     do {
       try server.start()
     } catch ListenerServerError.addressInUse {
@@ -784,6 +812,13 @@ final class BroadcastController {
     DispatchQueue.main.async {
       self.onListeners?(snapshot.webrtcListeners)
     }
+#if APPSTORE
+    // Free up slots of phones that left without closing their session. If
+    // MediaMTX counts readers but names none, leave the slots alone.
+    if snapshot.webrtcListeners == 0 || !snapshot.webrtcSessionIDs.isEmpty {
+      listenerAdmission.prune(activeIDs: snapshot.webrtcSessionIDs)
+    }
+#endif
     if stall.observe(bytes: snapshot.bytesReceived, now: Date()) {
       publishHealth(HealthText.stalled(time: clock(Date())))
       logger.log("ffmpeg", "audio stalled (\(snapshot.bytesReceived) bytes)")
