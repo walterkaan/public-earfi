@@ -43,6 +43,12 @@ struct RoomCastTheme {
 
   // Accents
   var accent: Color
+  /// Label on the filled accent button (Standard only).
+  var onAccent: Color
+  /// Main text in Standard; Disco keeps the default.
+  var primaryText: Color
+  /// Ring around the live dot; nil draws none.
+  var liveRing: Color?
   var live: Color
   var onLive: Color
   var stop: Color
@@ -69,28 +75,32 @@ struct RoomCastTheme {
     }
   }
 
-  /// System colours, no gradients, no glow. Follows light and dark.
+  /// "Midnight & Brass": navy and ivory in light mode, brass in dark mode.
+  /// Follows light and dark.
   static let standard = RoomCastTheme(
     style: .standard,
-    window: Color(nsColor: .windowBackgroundColor),
-    windowNS: .windowBackgroundColor,
-    card: Color(nsColor: .controlBackgroundColor),
+    window: Color(nsColor: MidnightBrass.window),
+    windowNS: MidnightBrass.window,
+    card: Color(nsColor: MidnightBrass.card),
     cardBorder: Color(nsColor: .separatorColor),
     cardRadius: 10,
     hintBorder: Color(nsColor: .separatorColor),
-    heading: Color(nsColor: .labelColor),
-    helper: Color(nsColor: .secondaryLabelColor),
-    bannerText: Color(nsColor: .labelColor),
-    accent: Color.accentColor,
+    heading: Color(nsColor: MidnightBrass.heading),
+    helper: Color(nsColor: MidnightBrass.secondaryText),
+    bannerText: Color(nsColor: MidnightBrass.primaryText),
+    accent: Color(nsColor: MidnightBrass.accent),
+    onAccent: Color(nsColor: MidnightBrass.onAccent),
+    primaryText: Color(nsColor: MidnightBrass.primaryText),
+    liveRing: Color(nsColor: MidnightBrass.brassHighlight),
     live: Color(nsColor: .systemRed),
     onLive: .white,
     stop: Color(nsColor: .systemRed),
-    sliderTint: Color.accentColor,
+    sliderTint: Color(nsColor: MidnightBrass.accent),
     meterFill: Color(nsColor: .systemGreen),
     meterTrack: Color.primary.opacity(0.12),
     meterTrackDimmed: Color.primary.opacity(0.06),
     meterDimmedFill: Color.primary.opacity(0.18),
-    meterPeak: Color.primary,
+    meterPeak: Color(nsColor: MidnightBrass.brassHighlight),
     showsBackdrop: false,
     uppercaseHeadings: false,
     headingTracking: 0
@@ -109,6 +119,9 @@ struct RoomCastTheme {
     helper: AppChrome.helper,
     bannerText: .white,
     accent: AppChrome.primary,
+    onAccent: .white,
+    primaryText: .primary,
+    liveRing: nil,
     live: AppChrome.heading,
     onLive: AppChrome.window,
     stop: AppChrome.stopButton,
@@ -158,5 +171,70 @@ extension View {
   /// Injects the saved Standard or Disco theme into this view tree.
   func roomCastThemed(forcesColorScheme: Bool = true) -> some View {
     modifier(RoomCastThemed(forcesColorScheme: forcesColorScheme))
+  }
+}
+
+/// Dynamic colours for the Standard "Midnight & Brass" look. Each colour
+/// picks its light or dark value from the current appearance.
+enum MidnightBrass {
+  static let navy = hex(0x1B2A41)
+  static let brass = hex(0xC6A868)
+  static let brassText = hex(0x7A5F2A)
+  static let brassHighlightLight = hex(0xB8975A)
+
+  static let window = dynamic(light: hex(0xF7F4EE), dark: .windowBackgroundColor)
+  static let card = dynamic(light: hex(0xFFFFFF), dark: .controlBackgroundColor)
+  static let primaryText = dynamic(light: hex(0x14202F), dark: .labelColor)
+  static let secondaryText = dynamic(light: hex(0x56524B), dark: .secondaryLabelColor)
+  /// Section headings: brass text on ivory, brass on dark.
+  static let heading = dynamic(light: brassText, dark: brass)
+  static let accent = dynamic(light: navy, dark: brass)
+  static let onAccent = dynamic(light: .white, dark: navy)
+  static let brassHighlight = dynamic(light: brassHighlightLight, dark: brass)
+
+  static func hex(_ value: UInt32) -> NSColor {
+    NSColor(
+      srgbRed: CGFloat((value >> 16) & 0xFF) / 255,
+      green: CGFloat((value >> 8) & 0xFF) / 255,
+      blue: CGFloat(value & 0xFF) / 255,
+      alpha: 1)
+  }
+
+  static func dynamic(light: NSColor, dark: NSColor) -> NSColor {
+    NSColor(name: nil) { appearance in
+      appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? dark : light
+    }
+  }
+}
+
+/// Filled Standard button in the accent colour (navy in light, brass in
+/// dark) with the matching label colour, instead of the system accent.
+struct StandardProminentButtonStyle: ButtonStyle {
+  var fill: Color
+  var label: Color
+  @Environment(\.isEnabled) private var isEnabled
+
+  func makeBody(configuration: Configuration) -> some View {
+    configuration.label
+      .foregroundStyle(label)
+      .padding(.vertical, 8)
+      .background(fill)
+      .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+      .opacity(isEnabled ? (configuration.isPressed ? 0.8 : 1) : 0.45)
+      .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+  }
+}
+
+/// Standard main text colour on the main window. Disco is left as it is.
+struct StandardTextColor: ViewModifier {
+  var theme: RoomCastTheme
+
+  @ViewBuilder
+  func body(content: Content) -> some View {
+    if theme.isDisco {
+      content
+    } else {
+      content.foregroundStyle(theme.primaryText)
+    }
   }
 }

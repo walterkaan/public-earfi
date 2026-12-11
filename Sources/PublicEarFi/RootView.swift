@@ -40,6 +40,7 @@ struct RootView: View {
         .frame(width: 0, height: 0)
     }
     .toolbarBackground(theme.window, for: .windowToolbar)
+    .modifier(StandardTextColor(theme: theme))
     .onAppear { model.onAppear() }
     .sheet(isPresented: $model.showWhy) { WhySheet() }
     .sheet(isPresented: $model.showQR) { QRSheet() }
@@ -400,6 +401,14 @@ struct RunningTab: View {
       .fill(statusColor)
       .frame(width: 10, height: 10)
       .overlay {
+        // Standard: brass ring around the red live dot.
+        if isLive, let ring = theme.liveRing {
+          Circle()
+            .stroke(ring, lineWidth: 1.5)
+            .padding(-2.5)
+        }
+      }
+      .overlay {
         if shouldPulse && !reduceMotion {
           Circle()
             .stroke(statusColor.opacity(0.75), lineWidth: 2)
@@ -725,9 +734,12 @@ struct BroadcastButton: View {
         .frame(maxWidth: .infinity)
         .padding(.vertical, 4)
       }
-      .buttonStyle(.borderedProminent)
+      .buttonStyle(
+        StandardProminentButtonStyle(
+          fill: isStop ? theme.stop : theme.accent,
+          label: isStop ? .white : theme.onAccent)
+      )
       .controlSize(.large)
-      .tint(isStop ? theme.stop : theme.accent)
       .disabled(isDisabled)
     }
   }
