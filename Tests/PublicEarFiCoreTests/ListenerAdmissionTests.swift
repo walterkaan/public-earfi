@@ -69,6 +69,28 @@ final class ListenerAdmissionTests: XCTestCase {
     XCTAssertFalse(ListenerPage.json(title: "T", host: "H").contains("full"))
     XCTAssertTrue(ListenerPage.json(title: "T", host: "H", full: true).contains("\"full\":true"))
   }
+
+  func testEveryDecisionIsLogged() {
+    final class Lines: @unchecked Sendable {
+      let lock = NSLock()
+      var all: [String] = []
+      func add(_ line: String) { lock.lock(); all.append(line); lock.unlock() }
+    }
+    let lines = Lines()
+    let admission = ListenerAdmission(cap: 1)
+    admission.setLogHandler { lines.add($0) }
+    let token = admission.reserve()
+    XCTAssertNotNil(token)
+    XCTAssertNil(admission.reserve())
+    if let token { admission.confirm(token, sessionID: "abc") }
+    admission.release(sessionID: "abc")
+    admission.setCap(nil)
+    XCTAssertEqual(lines.all[0], "cap=1 active=0 pending=0 -> admit")
+    XCTAssertEqual(lines.all[1], "cap=1 active=0 pending=1 -> refuse")
+    XCTAssertTrue(lines.all[2].contains("accepted id=abc"))
+    XCTAssertTrue(lines.all[3].contains("phone closed id=abc"))
+    XCTAssertTrue(lines.all[4].hasPrefix("cap set to none"))
+  }
 }
 
 private final class RefusalCounter: @unchecked Sendable {
@@ -84,4 +106,5 @@ private final class RefusalCounter: @unchecked Sendable {
     defer { lock.unlock() }
     return value
   }
+
 }

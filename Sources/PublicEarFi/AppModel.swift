@@ -103,13 +103,18 @@ final class AppModel: ObservableObject {
       }
     }
 #if APPSTORE
-    controller.setListenerCap(ProStore.freeListenerLimit)
+    controller.setListenerCap(
+      ProStore.freeListenerLimit, proState: "isPro=false (StoreKit not checked yet)")
     controller.onListenerRefused = { [weak self] in
       Task { @MainActor in self?.turnedAway = true }
     }
-    proCancellable = pro.$isPro.sink { [weak self] isPro in
+    proCancellable = pro.$isPro.combineLatest(pro.$entitlementSummary).sink {
+      [weak self] state in
+      let (isPro, summary) = state
       self?.isPro = isPro
-      self?.controller.setListenerCap(isPro ? nil : ProStore.freeListenerLimit)
+      self?.controller.setListenerCap(
+        isPro ? nil : ProStore.freeListenerLimit,
+        proState: "isPro=\(isPro) entitlements: \(summary)")
       if isPro { self?.turnedAway = false }
     }
 #endif

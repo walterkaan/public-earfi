@@ -354,18 +354,27 @@ struct RunningTab: View {
           }
         }
         HStack(alignment: .firstTextBaseline) {
-          SectionLabel(text: "Listening now")
+          SectionLabel(text: listeningLabel)
           Spacer(minLength: 0)
           Text("\(model.listeners)")
             .font(.system(size: 32, weight: .bold))
         }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Listening now")
+        .accessibilityLabel(listeningLabel)
         .accessibilityValue("\(model.listeners)")
         .accessibilityAddTraits(.updatesFrequently)
 #if APPSTORE
         if !model.isPro {
-          UpgradeNote()
+          VStack(alignment: .leading, spacing: 6) {
+            GreenPushButton("Upgrade") { model.showPaywall = true }
+            if model.turnedAway {
+              Text("Someone couldn't join. Upgrade now to lift all limitations")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(Color.red)
+                .fixedSize(horizontal: false, vertical: true)
+            }
+          }
+          .frame(maxWidth: .infinity, alignment: .leading)
         }
 #endif
       }
@@ -417,6 +426,16 @@ struct RunningTab: View {
         }
       }
     }
+  }
+
+  /// Free App Store build: names the limit. Pro and direct builds: plain.
+  private var listeningLabel: String {
+#if APPSTORE
+    if !model.isPro {
+      return "Listening now (max \(ProStore.freeListenerLimit) for free app)"
+    }
+#endif
+    return "Listening now"
   }
 
   private var statusDot: some View {

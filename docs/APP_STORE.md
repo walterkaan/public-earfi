@@ -111,7 +111,7 @@ Products for `channel.roomcast.mac`:
 Owning any of the three means Pro, unless the transaction is revoked or the
 subscription has expired. The app checks `Transaction.currentEntitlements` at
 launch, hourly, and on every `Transaction.updates` event. Settings > General >
-RoomCast Pro (and the Upgrade note on the main window) opens the paywall, which
+RoomCast Pro (and the Upgrade button under "Listening now" on the main window) opens the paywall, which
 also has Restore Purchases.
 
 How the limit works: the app's listener page server (the one on the public
@@ -143,8 +143,22 @@ be attached to a run. Test one of these ways:
   build in App Store Connect.
 
 Quick check: connect 4 phones to a free build. The 4th shows "This broadcast is
-full…" and the Mac shows the Upgrade note. Buy with the sandbox tester and the 4th
-phone connects.
+full…" and the Mac shows red "Someone couldn't join…" under the Upgrade button.
+Buy with the sandbox tester and the 4th phone connects.
+
+Every admission decision goes to the app log with the source "admission", for
+example "cap=3 active=2 pending=0 -> admit" and "cap=3 active=3 pending=0 ->
+refuse". At Start the log says whether admission is wired and gives the cap and
+isPro with the entitlements StoreKit verified and their environment (Xcode,
+Sandbox, Production). A sandbox or Xcode purchase made while testing stays
+owned: "cap=none" with "isPro=true entitlements: RoomCast_Mac_Pro_lifetime
+[Sandbox]" means the limit is lifted on purpose. To test the free limit again,
+clear the tester's purchase history (App Store Connect > Users and Access >
+Sandbox > the tester > Clear Purchase History) or delete the transaction in
+Xcode's Manage Transactions, then restart the app.
+
+`AdmissionEndToEndTests\` (opt-in, runs on Linux too) serves the real listener
+page with a cap of 3 next to a real MediaMTX; see the comment in that file.
 
 ### App Store Connect checklist
 

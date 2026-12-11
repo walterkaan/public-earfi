@@ -119,46 +119,4 @@
       .sheet(isPresented: $showPaywall) { PaywallSheet(pro: pro) }
     }
   }
-
-  /// Always shown under "Listening now" while the app is free. Louder after a
-  /// phone was turned away. Hidden when Pro.
-  struct UpgradeNote: View {
-    @EnvironmentObject private var model: AppModel
-    @Environment(\.roomCastTheme) private var theme
-
-    var body: some View {
-      HStack(alignment: .center, spacing: 10) {
-        Image(systemName: model.turnedAway ? "exclamationmark.triangle.fill" : "person.2.fill")
-          .font(.system(size: 15))
-          .foregroundStyle(model.turnedAway ? Color.orange : theme.helper)
-          .accessibilityHidden(true)
-        VStack(alignment: .leading, spacing: 2) {
-          Text(
-            model.turnedAway
-              ? "A listener was turned away"
-              : "Free version: up to \(ProStore.freeListenerLimit) listeners at once"
-          )
-          .font(.system(size: 13, weight: .semibold))
-          if model.turnedAway {
-            Text(
-              "The free version allows \(ProStore.freeListenerLimit) listeners at once. Upgrade to let everyone in."
-            )
-            .font(.system(size: 12))
-            .foregroundStyle(theme.helper)
-            .fixedSize(horizontal: false, vertical: true)
-          }
-        }
-        Spacer(minLength: 8)
-        GreenPushButton("Upgrade") { model.showPaywall = true }
-      }
-      .padding(10)
-      .frame(maxWidth: .infinity, alignment: .leading)
-      .background(model.turnedAway ? Color.orange.opacity(0.22) : Color.primary.opacity(0.06))
-      .clipShape(RoundedRectangle(cornerRadius: 8))
-      .overlay(
-        RoundedRectangle(cornerRadius: 8)
-          .stroke(model.turnedAway ? Color.orange.opacity(0.8) : theme.cardBorder, lineWidth: 1)
-      )
-    }
-  }
 #endif

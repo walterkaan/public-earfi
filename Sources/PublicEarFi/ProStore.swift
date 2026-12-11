@@ -19,6 +19,8 @@
 
     @Published private(set) var products: [Product] = []
     @Published private(set) var isPro = false
+    /// Verified entitlements and their StoreKit environment, for the log.
+    @Published private(set) var entitlementSummary = "not checked yet"
     @Published private(set) var isLoadingProducts = false
     /// Product id of a purchase in progress.
     @Published private(set) var purchasing: String?
@@ -107,6 +109,7 @@
     /// Pro when any of the three products is owned and not revoked or expired.
     func refreshEntitlements() async {
       var owned = false
+      var found: [String] = []
       for await result in StoreKit.Transaction.currentEntitlements {
         guard case .verified(let transaction) = result,
           Self.productIDs.contains(transaction.productID)
@@ -114,7 +117,10 @@
         if transaction.revocationDate != nil { continue }
         if let expires = transaction.expirationDate, expires < Date() { continue }
         owned = true
+        found.append("\(transaction.productID) [\(transaction.environment.rawValue)]")
       }
+      let summary = found.isEmpty ? "none" : found.joined(separator: ", ")
+      if summary != entitlementSummary { entitlementSummary = summary }
       if owned != isPro { isPro = owned }
     }
 

@@ -87,8 +87,13 @@ final class BroadcastController {
   /// A phone was turned away. Called on the main queue.
   var onListenerRefused: (() -> Void)?
 
+  /// What AppModel last said about Pro, for the log at broadcast start.
+  private var proState = "isPro=false (StoreKit not checked yet)"
+
   /// nil lifts the limit. Applies to the next phone, at any time.
-  func setListenerCap(_ cap: Int?) {
+  func setListenerCap(_ cap: Int?, proState: String) {
+    self.proState = proState
+    logger.log("admission", proState)
     listenerAdmission.setCap(cap)
   }
 #endif
@@ -98,6 +103,9 @@ final class BroadcastController {
 #if APPSTORE
     listenerAdmission.setRefusalHandler { [weak self] in
       DispatchQueue.main.async { self?.onListenerRefused?() }
+    }
+    listenerAdmission.setLogHandler { [logger] line in
+      logger.log("admission", line)
     }
 #endif
   }
@@ -434,6 +442,9 @@ final class BroadcastController {
       listenerPort: settings.listenerPort, icePort: settings.icePort)
 #if APPSTORE
     listenerAdmission.reset()
+    logger.log(
+      "admission",
+      "App Store build: admission wired into the listener page on port \(settings.listenerPort); \(listenerAdmission.stateDescription); \(proState)")
     let server = ListenerHTTPServer(
       port: settings.listenerPort,
       upstreamPort: upstream,
@@ -443,6 +454,7 @@ final class BroadcastController {
       admission: listenerAdmission
     )
 #else
+    logger.log("admission", "direct build: no listener cap")
     let server = ListenerHTTPServer(
       port: settings.listenerPort,
       upstreamPort: upstream,
