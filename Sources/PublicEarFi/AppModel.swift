@@ -335,15 +335,25 @@ final class AppModel: ObservableObject {
   }
 
   func shutdown() {
+    prepareShutdown().run()
+  }
+
+  /// Stops the main-thread timers and returns the rest of the quit cleanup as a
+  /// QuitCleanup object. It only touches the helpers, which are not tied to
+  /// the main actor, so it can run on a background thread while quitting.
+  func prepareShutdown() -> QuitCleanup {
     timer?.invalidate()
     timer = nil
     meterTimer?.invalidate()
     meterTimer = nil
-    controller.stopAndWait()
-    sleepAssertion.release()
-    meter.stop()
-    hotplug.stop()
-    pathWatcher.stop()
+    let controller = self.controller
+    let sleepAssertion = self.sleepAssertion
+    let meter = self.meter
+    let hotplug = self.hotplug
+    let pathWatcher = self.pathWatcher
+    return QuitCleanup(
+      controller: controller, sleepAssertion: sleepAssertion, meter: meter,
+      hotplug: hotplug, pathWatcher: pathWatcher)
   }
 
   /// Shows the welcome sheet again. Does not clear `roomcast.didFinishFirstRun`,
