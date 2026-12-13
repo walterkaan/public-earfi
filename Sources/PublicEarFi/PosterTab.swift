@@ -298,6 +298,7 @@ struct LogWindow: View {
 struct FirstRunSheet: View {
   @EnvironmentObject private var model: AppModel
   @Environment(\.dismiss) private var dismiss
+  @Environment(\.roomCastTheme) private var theme
 
   var body: some View {
     VStack(alignment: .leading, spacing: 8) {
@@ -309,17 +310,23 @@ struct FirstRunSheet: View {
           .accessibilityLabel("RoomCast")
         Text("Welcome to RoomCast")
           .font(.title3.bold())
-          .foregroundStyle(AppChrome.heading)
+          .foregroundStyle(theme.heading)
       }
       Text(
         "RoomCast sends sound from your Mac to people's phones over Wi-Fi. No sign-in, no account, and the Wi-Fi doesn't need internet."
       )
       .helperText()
-      .foregroundStyle(.white)
+      .foregroundStyle(.primary)
       Text(
-        "Sound can come from the Mac's microphone, a headset or earbuds, or a mixing desk for larger events. To broadcast another app's audio, you can optionally route it through a virtual audio device."
+        "Sound can come from the Mac's microphone, a headset or earbuds, or a mixing desk for larger events."
       )
       .helperText()
+      HStack(alignment: .firstTextBaseline, spacing: 10) {
+        Text("Audio through a virtual audio device is optional, for broadcasting another app's sound.")
+          .helperText()
+        Spacer(minLength: 0)
+        TintedPushButton("Read the FAQ") { model.openFAQ() }
+      }
       VStack(alignment: .leading, spacing: 6) {
         welcomeStep(
           "1", symbol: "mic.fill", title: "Pick your sound source",
@@ -336,7 +343,7 @@ struct FirstRunSheet: View {
       HStack {
         Spacer()
         TintedPushButton("Close") { dismiss() }
-        GreenPushButton("Choose Sound Source") {
+        GreenPushButton("Set up your broadcast") {
           model.finishFirstRun()
           dismiss()
         }
@@ -344,8 +351,9 @@ struct FirstRunSheet: View {
       }
     }
     .padding(14)
-    .frame(width: 560, height: 340, alignment: .topLeading)
-    .background(AppChrome.window)
+    .frame(width: 560, height: 390, alignment: .topLeading)
+    .background(theme.window)
+    .modifier(StandardTextColor(theme: theme))
     .onChange(of: model.showFirstRun) { show in
       if !show { dismiss() }
     }
@@ -361,9 +369,9 @@ struct FirstRunSheet: View {
     HStack(alignment: .top, spacing: 10) {
       Image(systemName: symbol)
         .font(.system(size: 16, weight: .semibold))
-        .foregroundStyle(AppChrome.heading)
+        .foregroundStyle(theme.heading)
         .frame(width: 28, height: 28)
-        .background(Circle().fill(AppChrome.heading.opacity(0.16)))
+        .background(Circle().fill(theme.heading.opacity(0.16)))
         .accessibilityHidden(true)
       VStack(alignment: .leading, spacing: 2) {
         (Text(verbatim: "\(number). ") + Text(title))

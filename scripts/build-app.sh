@@ -8,7 +8,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 VERSION="${PUBLIC_EARFI_VERSION:-1.0.0}"
-BUILD_NUMBER="${PUBLIC_EARFI_BUILD:-${GITHUB_RUN_NUMBER:-1}}"
+BUILD_NUMBER="${PUBLIC_EARFI_BUILD:-${GITHUB_RUN_NUMBER:-4}}"
 COMMIT="${PUBLIC_EARFI_COMMIT:-$(git rev-parse --short HEAD 2>/dev/null || echo dev)}"
 export MACOSX_DEPLOYMENT_TARGET=13.0
 # APPSTORE=1 builds the sandboxed Mac App Store variant: no updater, no usage
@@ -70,6 +70,8 @@ cp "$ROOT/Sources/PublicEarFi/Resources/en.lproj/Localizable.strings" \
   "$APP/Contents/Resources/en.lproj/Localizable.strings"
 cp "$ROOT/Sources/PublicEarFiCore/ListenerPage.en.json" \
   "$APP/Contents/Resources/ListenerPage.en.json"
+# RNNoise model for the Noise reduction switch (FFmpeg arnndn).
+cp "$ROOT/Sources/PublicEarFi/Resources/lq.rnnn" "$APP/Contents/Resources/lq.rnnn"
 # Privacy manifest (required-reason APIs, no tracking, no collected data).
 cp "$ROOT/Sources/PublicEarFi/Resources/PrivacyInfo.xcprivacy" \
   "$APP/Contents/Resources/PrivacyInfo.xcprivacy"

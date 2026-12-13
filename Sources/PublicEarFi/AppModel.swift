@@ -20,6 +20,8 @@ final class AppModel: ObservableObject {
   @Published var noSignal = false
   @Published var logLines: [String] = []
   @Published var showFirstRun = false
+  /// Raw value of the Settings pane to show next ("poster"). Cleared once used.
+  @Published var settingsPaneRequest: String?
   @Published var showFirewall = false
   @Published var showWhy = false
   @Published var showQR = false
@@ -317,7 +319,7 @@ final class AppModel: ObservableObject {
     case .live(let since):
       let feeding = feedingDeviceName.isEmpty ? lastDeviceName : feedingDeviceName
       let name = feeding.isEmpty ? "audio interface" : feeding
-      return "Live · \(elapsed(since: since)) · \(name)"
+      return "Casting audio from: \(name) · \(elapsed(since: since))"
     }
   }
 
@@ -470,6 +472,25 @@ final class AppModel: ObservableObject {
       controller.deviceChanged(
         name: device?.name, deviceID: device?.deviceID, present: device != nil)
     }
+  }
+
+  /// Switches RNNoise. While live, the stream restarts briefly to apply it.
+  func setNoiseReduction(_ on: Bool) {
+    guard settings.noiseReduction != on else { return }
+    mutate { $0.noiseReduction = on }
+    if isBroadcasting { applyNow() }
+  }
+
+  /// Name of an input device for the "Change audio source" dialog.
+  func deviceName(forUID uid: String?) -> String {
+    guard let uid else { return "Automatic" }
+    return devices.first { $0.id == uid }?.name ?? "Not connected"
+  }
+
+  /// Opens Settings on the Poster pane.
+  func openPosterSetup() {
+    settingsPaneRequest = "poster"
+    openSettings()
   }
 
   func mutate(_ body: (inout AppSettings) -> Void) {

@@ -344,7 +344,17 @@ final class BroadcastController {
     ffmpegInput = pipe
     let process = Process()
     process.executableURL = launch.helpers.ffmpeg
-    process.arguments = FFmpegCommand.arguments(settings: launch.settings)
+    var noiseModel: String?
+    if launch.settings.noiseReduction {
+      noiseModel = Bundle.main.url(forResource: "lq", withExtension: "rnnn")?.path
+      logger.log(
+        "audio",
+        noiseModel == nil
+          ? "noise reduction is on but the RNNoise model is missing; running without it"
+          : "noise reduction on (RNNoise)")
+    }
+    process.arguments = FFmpegCommand.arguments(
+      settings: launch.settings, noiseModelPath: noiseModel)
     attach(process, source: "ffmpeg")
     process.standardInput = pipe
     do {

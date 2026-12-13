@@ -60,10 +60,10 @@ struct PublicEarFiApp: App {
     Window("Getting Started", id: "getting-started") {
       FirstRunSheet()
         .environmentObject(model)
-        .frame(width: 560, height: 340)
-        .preferredColorScheme(.dark)
+        .roomCastThemed()
+        .frame(width: 560, height: 390)
     }
-    .defaultSize(width: 560, height: 340)
+    .defaultSize(width: 560, height: 390)
     .windowResizability(.contentSize)
   }
 }

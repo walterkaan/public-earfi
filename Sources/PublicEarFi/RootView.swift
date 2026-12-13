@@ -41,7 +41,6 @@ struct RootView: View {
       MainWindowTitle(title: "RoomCast", windowColor: theme.windowNS)
         .frame(width: 0, height: 0)
     }
-    .toolbarBackground(theme.window, for: .windowToolbar)
     .modifier(StandardTextColor(theme: theme))
     .onAppear { model.onAppear() }
     .sheet(isPresented: $model.showWhy) { WhySheet() }
@@ -101,6 +100,7 @@ private struct MainWindowTitle: NSViewRepresentable {
     view.windowColor = windowColor
     view.window?.title = title
     view.window?.backgroundColor = windowColor
+    view.window.map(TitleView.showNormalTitleBar)
   }
 }
 
@@ -114,6 +114,16 @@ private final class TitleView: NSView {
     super.viewDidMoveToWindow()
     window?.title = title
     window?.backgroundColor = windowColor
+    window.map(Self.showNormalTitleBar)
+  }
+
+  /// A normal, opaque title bar with the app name. The content sits below it,
+  /// not underneath it.
+  static func showNormalTitleBar(_ window: NSWindow) {
+    window.styleMask.insert(.titled)
+    window.styleMask.remove(.fullSizeContentView)
+    window.titlebarAppearsTransparent = false
+    window.titleVisibility = .visible
   }
 }
 
@@ -180,6 +190,9 @@ struct RunningTab: View {
   @State private var linkCopied = false
   @State private var copyReset: Task<Void, Never>?
   @State private var pulse = false
+  @State private var pendingSource: String?
+  @State private var askChangeSource = false
+  @State private var pickerRefresh = 0
 
   var body: some View {
     VStack(alignment: .leading, spacing: 12) {
@@ -254,6 +267,11 @@ struct RunningTab: View {
           "0 dB leaves the volume unchanged. Increase or decrease the broadcast's volume."
         )
         .helperText()
+        Toggle("Noise reduction", isOn: noiseBinding)
+        Text(
+          "For voice (speech) only, not music. It removes steady background noise such as fans and hiss. Switching it while live restarts the stream for a moment."
+        )
+        .helperText()
         if model.noSignal {
           Text("No signal for about 5 seconds. Check the desk feed and the selected input.")
             .helperText()
@@ -287,38 +305,39 @@ struct RunningTab: View {
           Spacer(minLength: 0)
         }
         ZStack {
-          HStack(alignment: .top, spacing: 14) {
+          VStack(alignment: .center, spacing: 10) {
             Button {
               model.showQR = true
             } label: {
-              qrView(side: 112)
+              qrView(side: 140)
             }
             .buttonStyle(.plain)
             .modifier(DarkFocusRing())
             .help("Show the QR code full screen")
             .accessibilityLabel(qrAccessibility)
-            VStack(alignment: .leading, spacing: 6) {
+            VStack(alignment: .center, spacing: 6) {
               Text(shownURL)
                 .font(.system(size: 20, weight: .semibold, design: .monospaced))
                 .lineLimit(1)
                 .minimumScaleFactor(0.5)
+                .multilineTextAlignment(.center)
                 .textSelection(.enabled)
               if let secondary = model.secondaryURL {
                 Text("Doesn't work? Try: \(shownHost(secondary))")
                   .helperText()
+                  .multilineTextAlignment(.center)
                   .textSelection(.enabled)
               }
-              HStack {
-                Spacer(minLength: 0)
-                TintedPushButton(linkCopied ? "Copied" : "Copy link") { copyListenerLink() }
-                  .disabled(model.listenerURL == nil)
-              }
+              TintedPushButton(linkCopied ? "Copied" : "Copy link") { copyListenerLink() }
+                .disabled(model.listenerURL == nil)
               if model.settings.urlStyle == .localHostname {
                 Text("Some Android phones can't open .local addresses.")
                   .helperText()
+                  .multilineTextAlignment(.center)
               }
             }
           }
+          .frame(maxWidth: .infinity)
           .opacity(isLive ? 1 : 0.3)
           if !isLive {
             Text("Not live yet: press Start Broadcasting")
@@ -333,8 +352,10 @@ struct RunningTab: View {
               .allowsHitTesting(false)
           }
         }
-        HStack {
+        HStack(spacing: 10) {
           Spacer(minLength: 0)
+          TintedPushButton("Setup poster", textColor: .white) { model.openPosterSetup() }
+            .help("Open Settings on the poster details: Wi-Fi name, password and text.")
           TintedPushButton("Open PDF QR Poster", textColor: .white) {
             model.openQuickPosterPDF()
           }
@@ -404,22 +425,53 @@ struct RunningTab: View {
 
   private var sourceButton: some View {
     HStack {
-      Spacer(minLength: 0)
-      TintedPushButton("Change Sound Source") { model.openSettings() }
-      .disabled(sourceLocked)
-      .help(
-        sourceLocked
-          ? "Stop broadcasting to change source"
-          : "Choose a microphone, headset, or mixing desk"
-      )
-      .overlay {
-        if sourceLocked {
-          Rectangle()
-            .fill(Color.white.opacity(0.001))
-            .help("Stop broadcasting to change source")
+      Text("Sound source")
+        .helperText()
+        .frame(width: 90, alignment: .leading)
+      Picker("Sound source", selection: sourceBinding) {
+        Text("Automatic").tag(String?.none)
+        ForEach(model.devices) { device in
+          Text(device.name).tag(Optional(device.id))
+        }
+        if let uid = model.settings.inputDeviceUID,
+          !model.devices.contains(where: { $0.id == uid })
+        {
+          Text("Not connected").tag(Optional(uid))
         }
       }
+      .labelsHidden()
+      .id(pickerRefresh)
+      .disabled(isStarting)
+      .help("Choose a microphone, headset, or mixing desk")
     }
+    .alert(
+      "Change audio source to \(model.deviceName(forUID: pendingSource))?",
+      isPresented: $askChangeSource
+    ) {
+      Button("Change") { model.chooseDevice(pendingSource) }
+      Button("Cancel", role: .cancel) { pickerRefresh += 1 }
+    } message: {
+      Text(isLive ? "The stream restarts for a moment." : "")
+    }
+  }
+
+  /// Picking a device asks first. The saved source stays until "Change".
+  private var sourceBinding: Binding<String?> {
+    Binding(
+      get: { model.settings.inputDeviceUID },
+      set: { value in
+        guard value != model.settings.inputDeviceUID else { return }
+        pendingSource = value
+        askChangeSource = true
+      }
+    )
+  }
+
+  private var noiseBinding: Binding<Bool> {
+    Binding(
+      get: { model.settings.noiseReduction },
+      set: { model.setNoiseReduction($0) }
+    )
   }
 
   /// Free App Store build: names the limit. Pro and direct builds: plain.
@@ -463,15 +515,6 @@ struct RunningTab: View {
   private var isLive: Bool {
     if case .live = model.phase { return true }
     return false
-  }
-
-  private var sourceLocked: Bool {
-    switch model.phase {
-    case .stopped, .blocked:
-      return false
-    default:
-      return true
-    }
   }
 
   private var isStarting: Bool {
@@ -905,6 +948,8 @@ struct SettingsTab: View {
         selected = first
       }
     }
+    .onAppear { showRequestedPane() }
+    .onChange(of: model.settingsPaneRequest) { _ in showRequestedPane() }
     .alert(
       "Reset every setting, including the poster text and the Wi-Fi password?",
       isPresented: $confirmReset
@@ -917,6 +962,16 @@ struct SettingsTab: View {
         "Logs are kept. The Wi-Fi password is cleared with the other settings. The defaults are saved immediately. If you are live, they apply on the next Start."
       )
     }
+  }
+
+  /// "Setup poster" on the main window asks for the Poster pane.
+  private func showRequestedPane() {
+    guard let raw = model.settingsPaneRequest, let pane = SettingsPane(rawValue: raw) else {
+      return
+    }
+    search = ""
+    selected = pane
+    model.settingsPaneRequest = nil
   }
 
   private var filteredPanes: [SettingsPane] {
@@ -1302,15 +1357,6 @@ struct SettingsTab: View {
       TextField("0", text: maxText).frame(width: 80)
       Text("0 = unlimited")
         .helperText()
-    }
-    LabeledRow(title: "Log level") {
-      Picker("Log", selection: logBinding) {
-        ForEach(LogLevel.allCases, id: \.self) { level in
-          Text(level.rawValue).tag(level)
-        }
-      }
-      .labelsHidden()
-      .frame(width: 120)
     }
     Toggle("Custom bitrate", isOn: customToggle)
     if model.settings.quality == .custom {

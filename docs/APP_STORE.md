@@ -67,7 +67,7 @@ called `3rd Party Mac Developer Installer: ...` or `Mac Installer Distribution: 
 
 ```bash
 APPSTORE_PROFILE=~/Downloads/RoomCast_Mac_AppStore.provisionprofile \
-PUBLIC_EARFI_VERSION=1.0.0 PUBLIC_EARFI_BUILD=3 \
+PUBLIC_EARFI_VERSION=1.0.0 PUBLIC_EARFI_BUILD=4 \
 ./scripts/package-appstore.sh
 ```
 
@@ -187,5 +187,5 @@ page with a cap of 3 next to a real MediaMTX; see the comment in that file.
   `attributesOfItem` in the log rotation, inside the app container). The Swift
   code uses no uptime, disk-space, boot-time or keyboard APIs. The bundled
   FFmpeg and MediaMTX are command-line helpers, not frameworks or SDKs.
-- The next upload is build 3: pass `PUBLIC_EARFI_BUILD=3`. Without it the
+- The next upload is build 4 (build 3 was the last upload): pass `PUBLIC_EARFI_BUILD=4`. Without it the
   scripts default to build 1, which App Store Connect would reject.

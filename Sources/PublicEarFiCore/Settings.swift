@@ -53,6 +53,8 @@ public struct AppSettings: Codable, Equatable {
   public var startWhenAppOpens: Bool
   /// Anonymous install and run reports. On by default. The update check ignores this.
   public var shareUsageStatistics: Bool
+  /// RNNoise (FFmpeg arnndn) on the captured voice. For speech, not music.
+  public var noiseReduction: Bool
   public var logLevel: LogLevel
   public var posterHeader: String
   public var posterDescription: String
@@ -86,6 +88,7 @@ public struct AppSettings: Codable, Equatable {
     launchAtLogin: Bool = false,
     startWhenAppOpens: Bool = false,
     shareUsageStatistics: Bool = true,
+    noiseReduction: Bool = false,
     logLevel: LogLevel = .info,
     posterHeader: String = PosterBuilder.defaultHeader,
     posterDescription: String = "",
@@ -116,6 +119,7 @@ public struct AppSettings: Codable, Equatable {
     self.launchAtLogin = launchAtLogin
     self.startWhenAppOpens = startWhenAppOpens
     self.shareUsageStatistics = shareUsageStatistics
+    self.noiseReduction = noiseReduction
     self.logLevel = logLevel
     self.posterHeader = posterHeader
     self.posterDescription = posterDescription
@@ -212,6 +216,7 @@ public struct BroadcastSignature: Equatable {
   public var advertisedAddress: String?
   public var maxListeners: Int
   public var logLevel: LogLevel
+  public var noiseReduction: Bool
 
   public init(_ settings: AppSettings) {
     inputDeviceUID = settings.inputDeviceUID
@@ -226,6 +231,7 @@ public struct BroadcastSignature: Equatable {
     advertisedAddress = settings.advertisedAddress
     maxListeners = settings.maxListeners
     logLevel = settings.logLevel
+    noiseReduction = settings.noiseReduction
   }
 }
 
@@ -647,6 +653,7 @@ private struct StoredSettings: Codable {
   var launchAtLogin: Bool?
   var startWhenAppOpens: Bool?
   var shareUsageStatistics: Bool?
+  var noiseReduction: Bool?
   var logLevel: LogLevel?
   var posterHeader: String?
   var posterDescription: String?
@@ -727,6 +734,7 @@ public struct SettingsStore {
     if let value = stored.launchAtLogin { settings.launchAtLogin = value }
     if let value = stored.startWhenAppOpens { settings.startWhenAppOpens = value }
     if let value = stored.shareUsageStatistics { settings.shareUsageStatistics = value }
+    if let value = stored.noiseReduction { settings.noiseReduction = value }
     if let value = stored.logLevel { settings.logLevel = value }
     if let value = stored.posterHeader { settings.posterHeader = value }
     if let value = stored.posterDescription { settings.posterDescription = value }
