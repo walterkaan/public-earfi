@@ -84,6 +84,7 @@ private struct HelpFooter: View {
       link("Troubleshooting") { model.openTroubleshooting() }
       Text("·")
       Toggle("Disco Mode", isOn: discoBinding)
+        .fontWeight(.bold)
         .toggleStyle(.switch)
         .controlSize(.mini)
         .help("Switch between the Standard and Disco looks. Also in Settings > General.")
@@ -339,7 +340,7 @@ struct RunningTab: View {
 
       Card {
         HStack(spacing: 8) {
-          SectionLabel(text: "Listen")
+          SectionLabel(text: "Joining")
           if isLive {
             Text("Live")
               .font(.system(size: 12, weight: .bold))
@@ -359,22 +360,28 @@ struct RunningTab: View {
         .accessibilityLabel(isLive ? "Live, \(listeningText)" : listeningText)
         .accessibilityAddTraits(.updatesFrequently)
         ZStack {
-          VStack(alignment: .center, spacing: 10) {
-            HStack(alignment: .top, spacing: 24) {
-              if let wifi = wifiQR {
-                VStack(spacing: 6) {
-                  Image(nsImage: wifi)
-                    .interpolation(.none)
-                    .resizable()
-                    .frame(width: qrSide, height: qrSide)
-                    .accessibilityLabel("Wi-Fi join QR code for \(wifiName)")
-                  Text("Wi-Fi: \(wifiName)")
-                    .font(.system(size: 12, weight: .semibold))
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                    .frame(maxWidth: qrSide + 20)
+          HStack(alignment: .top, spacing: 12) {
+            if let wifi = wifiQR {
+              joinPanel(title: "Step 1 – Join Wi-Fi") {
+                Image(nsImage: wifi)
+                  .interpolation(.none)
+                  .resizable()
+                  .frame(width: qrSide, height: qrSide)
+                  .accessibilityLabel("Wi-Fi join QR code for \(wifiName)")
+                Text(wifiName)
+                  .font(.system(size: 14, weight: .semibold))
+                  .lineLimit(1)
+                  .truncationMode(.middle)
+                  .textSelection(.enabled)
+                if !broadcastName.isEmpty {
+                  Text(broadcastName)
+                    .helperText()
+                    .lineLimit(2)
+                    .multilineTextAlignment(.center)
                 }
               }
+            }
+            joinPanel(title: wifiName.isEmpty ? "Join broadcast" : "Step 2 – Join broadcast") {
               Button {
                 model.showQR = true
               } label: {
@@ -384,10 +391,8 @@ struct RunningTab: View {
               .modifier(DarkFocusRing())
               .help("Show the QR code full screen")
               .accessibilityLabel(qrAccessibility)
-            }
-            VStack(alignment: .center, spacing: 6) {
               Text(shownURL)
-                .font(.system(size: 20, weight: .semibold).monospacedDigit())
+                .font(.system(size: 18, weight: .semibold).monospacedDigit())
                 .lineLimit(1)
                 .minimumScaleFactor(0.5)
                 .multilineTextAlignment(.center)
@@ -404,6 +409,7 @@ struct RunningTab: View {
                   .multilineTextAlignment(.center)
               }
             }
+            .frame(maxWidth: wifiName.isEmpty ? 300 : .infinity)
           }
           .frame(maxWidth: .infinity)
           .opacity(isLive ? 1 : 0.3)
@@ -645,8 +651,30 @@ struct RunningTab: View {
     model.settings.posterNetworkName.trimmingCharacters(in: .whitespacesAndNewlines)
   }
 
+  /// An inset panel inside the Joining card.
+  private func joinPanel<Content: View>(
+    title: String, @ViewBuilder content: () -> Content
+  ) -> some View {
+    VStack(spacing: 8) {
+      Text(title)
+        .font(.system(size: 13, weight: .semibold))
+        .foregroundStyle(theme.heading)
+        .multilineTextAlignment(.center)
+      content()
+    }
+    .padding(10)
+    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+    .background(theme.isDisco ? Color.white.opacity(0.06) : Color.primary.opacity(0.045))
+    .clipShape(RoundedRectangle(cornerRadius: 8))
+  }
+
+  /// The poster heading, used as the broadcast name under the Wi-Fi name.
+  private var broadcastName: String {
+    model.settings.posterHeader.trimmingCharacters(in: .whitespacesAndNewlines)
+  }
+
   /// Both QR codes are a little smaller when they sit side by side.
-  private var qrSide: CGFloat { wifiName.isEmpty ? 140 : 124 }
+  private var qrSide: CGFloat { wifiName.isEmpty ? 124 : 116 }
 
   /// Wi-Fi join code from the poster settings, made with the poster's payload.
   /// The password goes into the code only, never onto the screen.
