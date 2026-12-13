@@ -230,6 +230,8 @@ enum MidnightBrass {
 struct StandardProminentButtonStyle: ButtonStyle {
   var fill: Color
   var label: Color
+  /// Draw an outline in the label colour instead of a filled button (Stop).
+  var outlined: Bool = false
   @Environment(\.isEnabled) private var isEnabled
 
   func makeBody(configuration: Configuration) -> some View {
@@ -239,6 +241,12 @@ struct StandardProminentButtonStyle: ButtonStyle {
       .padding(.vertical, 8)
       .background(fill)
       .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+      .overlay {
+        if outlined {
+          RoundedRectangle(cornerRadius: 8, style: .continuous)
+            .strokeBorder(label.opacity(0.7), lineWidth: 1)
+        }
+      }
       .opacity(isEnabled ? (configuration.isPressed ? 0.8 : 1) : 0.45)
       .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
   }

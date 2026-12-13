@@ -682,6 +682,21 @@ final class PosterAndSupervisorTests: XCTestCase {
     XCTAssertFalse(open.codes[0].lines.joined(separator: "\n").contains("secret"))
   }
 
+  func testWiFiQRPayloadEscapesSSIDAndPassword() {
+    XCTAssertEqual(
+      WiFiQRCode.payload(
+        ssid: #"Cafe; \ "Guest":, "#, password: #"p;a,s:s\\"w"#,
+        security: .wpa, hidden: false),
+      #"WIFI:T:WPA;S:Cafe\; \\ \"Guest\"\:\, ;P:p\;a\,s\:s\\\\\"w;H:false;;"#)
+    XCTAssertEqual(
+      WiFiQRCode.payload(ssid: "Old", password: "abc", security: .wep, hidden: false),
+      "WIFI:T:WEP;S:Old;P:abc;H:false;;")
+    // An open network never carries a password.
+    XCTAssertEqual(
+      WiFiQRCode.payload(ssid: "Open", password: "typed", security: .none, hidden: false),
+      "WIFI:T:nopass;S:Open;P:;H:false;;")
+  }
+
   func testWiFiQREscapesTheReservedCharacters() {
     XCTAssertEqual(WiFiQRCode.escape("\\ ;,:\"end"), #"\\ \;\,\:\"end"#)
     XCTAssertEqual(

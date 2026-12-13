@@ -66,6 +66,14 @@ struct RootView: View {
 private struct HelpFooter: View {
   @EnvironmentObject private var model: AppModel
   @Environment(\.roomCastTheme) private var theme
+  @AppStorage(AppStyle.storageKey) private var appStyleRaw = AppStyle.standard.rawValue
+
+  private var discoBinding: Binding<Bool> {
+    Binding(
+      get: { appStyleRaw == AppStyle.disco.rawValue },
+      set: { appStyleRaw = ($0 ? AppStyle.disco : AppStyle.standard).rawValue }
+    )
+  }
 
   var body: some View {
     HStack(spacing: 6) {
@@ -76,6 +84,11 @@ private struct HelpFooter: View {
       link("FAQ") { model.openFAQ() }
       Text("·")
       link("Troubleshooting") { model.openTroubleshooting() }
+      Text("·")
+      Toggle("Disco Mode", isOn: discoBinding)
+        .toggleStyle(.switch)
+        .controlSize(.mini)
+        .help("Switch between the Standard and Disco looks. Also in Settings > General.")
     }
     .font(.system(size: 12))
     .foregroundStyle(theme.helper)
@@ -349,15 +362,31 @@ struct RunningTab: View {
         .accessibilityAddTraits(.updatesFrequently)
         ZStack {
           VStack(alignment: .center, spacing: 10) {
-            Button {
-              model.showQR = true
-            } label: {
-              qrView(side: 140)
+            HStack(alignment: .top, spacing: 24) {
+              if let wifi = wifiQR {
+                VStack(spacing: 6) {
+                  Image(nsImage: wifi)
+                    .interpolation(.none)
+                    .resizable()
+                    .frame(width: qrSide, height: qrSide)
+                    .accessibilityLabel("Wi-Fi join QR code for \(wifiName)")
+                  Text("Wi-Fi: \(wifiName)")
+                    .font(.system(size: 12, weight: .semibold))
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .frame(maxWidth: qrSide + 20)
+                }
+              }
+              Button {
+                model.showQR = true
+              } label: {
+                qrView(side: qrSide)
+              }
+              .buttonStyle(.plain)
+              .modifier(DarkFocusRing())
+              .help("Show the QR code full screen")
+              .accessibilityLabel(qrAccessibility)
             }
-            .buttonStyle(.plain)
-            .modifier(DarkFocusRing())
-            .help("Show the QR code full screen")
-            .accessibilityLabel(qrAccessibility)
             VStack(alignment: .center, spacing: 6) {
               Text(shownURL)
                 .font(.system(size: 20, weight: .semibold).monospacedDigit())
@@ -613,6 +642,26 @@ struct RunningTab: View {
     return String(format: "%.0f dB", model.levelDB)
   }
 
+  /// Poster Wi-Fi network name, trimmed. Empty means no Wi-Fi QR.
+  private var wifiName: String {
+    model.settings.posterNetworkName.trimmingCharacters(in: .whitespacesAndNewlines)
+  }
+
+  /// Both QR codes are a little smaller when they sit side by side.
+  private var qrSide: CGFloat { wifiName.isEmpty ? 140 : 124 }
+
+  /// Wi-Fi join code from the poster settings, made with the poster's payload.
+  /// The password goes into the code only, never onto the screen.
+  private var wifiQR: NSImage? {
+    guard !wifiName.isEmpty else { return nil }
+    let payload = WiFiQRCode.payload(
+      ssid: wifiName,
+      password: model.settings.posterWiFiPassword,
+      security: model.settings.posterWiFiSecurity,
+      hidden: model.settings.posterWiFiHidden)
+    return QRCodeMaker.image(text: payload, side: 512)
+  }
+
   private var shownURL: String {
     guard let listenerURL = model.listenerURL else { return "No LAN address yet" }
     return shownHost(listenerURL)
@@ -780,15 +829,19 @@ struct BroadcastButton: View {
       .modifier(DarkFocusRing())
     } else if isStop {
       // Stop is an ordinary bordered button; the Live badge is the only red.
+      // Same style and label as Start, so both buttons are exactly the same size.
       Button(action: action) {
-        Text(title)
-          .font(.title3.weight(.semibold))
-          .lineLimit(1)
-          .frame(maxWidth: .infinity)
-          .padding(.vertical, 4)
-          .foregroundStyle(theme.accent)
+        HStack(spacing: 8) {
+          Text(title)
+            .font(.title3.weight(.semibold))
+            .lineLimit(1)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 4)
       }
-      .buttonStyle(.bordered)
+      .buttonStyle(
+        StandardProminentButtonStyle(fill: theme.card, label: theme.accent, outlined: true)
+      )
       .controlSize(.large)
       .disabled(isDisabled)
     } else {
