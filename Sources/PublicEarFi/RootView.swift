@@ -77,8 +77,6 @@ private struct HelpFooter: View {
 
   var body: some View {
     HStack(spacing: 6) {
-      Text("Help")
-      Text("·")
       link("Getting Started") { model.reopenGettingStarted() }
       Text("·")
       link("FAQ") { model.openFAQ() }
