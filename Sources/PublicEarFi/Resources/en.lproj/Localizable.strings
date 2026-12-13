@@ -138,8 +138,6 @@
 	<string>No device</string>
 	<key>No input device is available.</key>
 	<string>No input device is available.</string>
-	<key>No signal for about 5 seconds. Check the desk feed and the selected input.</key>
-	<string>No signal for about 5 seconds. Check the desk feed and the selected input.</string>
 	<key>No sound is reaching the input. Check the desk feed and the selected source.</key>
 	<string>No sound is reaching the input. Check the desk feed and the selected source.</string>
 	<key>Not broadcasting.</key>

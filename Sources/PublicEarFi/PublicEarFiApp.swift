@@ -195,19 +195,74 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
   weak var model: AppModel?
   var openMainWindow: (() -> Void)?
 
+  private var quitCleanupStarted = false
+  private var quitReplied = false
+
   func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
     MainActor.assumeIsolated {
-      AppModel.shared?.shutdown()
+      let model = AppModel.shared ?? self.model
+      if let model, model.isBroadcasting, !Self.isSystemQuit() {
+        let alert = NSAlert()
+        alert.messageText = "Stop broadcasting and quit?"
+        let count = model.listeners
+        alert.informativeText =
+          count > 0
+          ? "\(count) listener\(count == 1 ? "" : "s") will be disconnected."
+          : "Listeners will be disconnected."
+        alert.addButton(withTitle: "Quit")
+        alert.addButton(withTitle: "Cancel")
+        NSApp.activate(ignoringOtherApps: true)
+        if alert.runModal() != .alertFirstButtonReturn {
+          return .terminateCancel
+        }
+      }
+      beginQuitCleanup(sender)
     }
-    return .terminateNow
+    return .terminateLater
+  }
+
+  /// Logout, restart or shutdown: never block macOS with the alert.
+  private static func isSystemQuit() -> Bool {
+    guard
+      let reason = NSAppleEventManager.shared().currentAppleEvent?
+        .attributeDescriptor(forKeyword: AEKeyword(kAEQuitReason))?.enumCodeValue
+    else { return false }
+    let systemReasons: [OSType] = [
+      OSType(kAELogOut), OSType(kAEReallyLogOut), OSType(kAEShowRestartDialog),
+      OSType(kAERestart), OSType(kAEShowShutdownDialog), OSType(kAEShutDown),
+      OSType(kAEQuitAll),
+    ]
+    return systemReasons.contains(reason)
+  }
+
+  /// Stops capture, FFmpeg, MediaMTX and the listener server off the main
+  /// thread, then replies. A 3 s limit makes sure the app always exits.
+  private func beginQuitCleanup(_ sender: NSApplication) {
+    guard !quitCleanupStarted else { return }
+    quitCleanupStarted = true
+    DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+      AppModel.shared?.shutdown()
+      DispatchQueue.main.async { self?.replyToQuit(sender) }
+    }
+    DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
+      self?.replyToQuit(sender)
+    }
+  }
+
+  private func replyToQuit(_ sender: NSApplication) {
+    guard !quitReplied else { return }
+    quitReplied = true
+    sender.reply(toApplicationShouldTerminate: true)
   }
 
   func applicationWillTerminate(_ notification: Notification) {
     MainActor.assumeIsolated {
-      AppModel.shared?.shutdown()
+      // Already cleaned up unless the 3 s limit cut the cleanup short.
+      if !quitCleanupStarted {
+        AppModel.shared?.shutdown()
+      }
     }
   }
-
   func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
     false
   }

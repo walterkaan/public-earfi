@@ -279,13 +279,11 @@ struct RunningTab: View {
             .helperText()
             .frame(width: 90, alignment: .leading)
           LevelBar(
-            fraction: meterNoSignal ? 0 : model.levelFraction,
-            peak: meterNoSignal ? 0 : model.meterPeakFraction,
-            dimmed: meterNoSignal
+            fraction: model.levelFraction,
+            peak: model.meterPeakFraction
           )
           Text(levelText)
             .helperText()
-            .foregroundStyle(meterNoSignal ? theme.helper.opacity(0.45) : theme.helper)
             .frame(width: 64, alignment: .trailing)
         }
         .accessibilityElement(children: .ignore)
@@ -308,19 +306,12 @@ struct RunningTab: View {
         )
         Text("0 dB = no change.")
         .helperText()
-        Toggle("Noise reduction", isOn: noiseBinding)
+        Toggle(isOn: noiseBinding) {
+          noiseReductionLabel
+        }
           .onAppear { model.checkNoiseReduction() }
         if model.settings.noiseReduction, model.noiseReductionUnavailable == true {
           Text("Noise reduction unavailable in this build. The broadcast runs without it.")
-            .helperText()
-            .foregroundStyle(.orange)
-        }
-        Text(
-          "For speech only. Removes steady noise like fans. Restarts the stream briefly if changed while live."
-        )
-        .helperText()
-        if model.noSignal {
-          Text("No signal for about 5 seconds. Check the desk feed and the selected input.")
             .helperText()
             .foregroundStyle(.orange)
         }
@@ -613,15 +604,12 @@ struct RunningTab: View {
   }
 
   private var shouldPulse: Bool {
-    isLive && !model.noSignal
+    isLive
   }
 
   private var statusColor: Color {
     // Orange is reserved for the no-signal warning. Live uses teal so the
     // border and dot do not look like a problem state.
-    if model.noSignal, case .live = model.phase {
-      return .orange
-    }
     switch model.phase {
     case .stopped:
       return Color.gray
@@ -634,15 +622,17 @@ struct RunningTab: View {
     }
   }
 
-  /// Grey/empty the meter only when the no-signal warning is up and the live
-  /// reading is still quiet. If capture is clearly audible, keep showing it
-  /// even while SilenceWatch hysteresis has not cleared yet.
-  private var meterNoSignal: Bool {
-    model.noSignal && model.levelDB < CaptureFormatPlan.silenceClearDB
+  /// "Noise reduction" followed by the advice in brackets, in the secondary colour.
+  private var noiseReductionLabel: Text {
+    Text("Noise reduction ")
+      + Text(
+        "(for speech only; removes steady noise like fans; restarts the stream briefly if changed while live)"
+      )
+      .foregroundColor(theme.helper)
   }
 
   private var levelText: String {
-    if meterNoSignal || model.levelDB <= -100 { return "— dB" }
+    if !model.levelDB.isFinite || model.levelDB <= -100 { return "— dB" }
     return String(format: "%.0f dB", model.levelDB)
   }
 
@@ -961,44 +951,39 @@ private struct DarkFocusRing: ViewModifier {
 struct LevelBar: View {
   var fraction: Double
   var peak: Double
-  var dimmed: Bool = false
   @Environment(\.roomCastTheme) private var theme
+
+  /// Always a solid meter: no dimmed or silent state. Values that are not
+  /// finite draw as empty, and the track is always visible.
+  private static func clamp(_ value: Double) -> Double {
+    value.isFinite ? min(1, max(0, value)) : 0
+  }
 
   var body: some View {
     GeometryReader { geometry in
       let width = geometry.size.width
-      let level = dimmed ? 0 : min(1, max(0, fraction))
-      let held = dimmed ? 0 : min(1, max(0, peak))
+      let level = Self.clamp(fraction)
+      let held = Self.clamp(peak)
       ZStack(alignment: .leading) {
         RoundedRectangle(cornerRadius: 3)
-          .fill(dimmed ? theme.meterTrackDimmed : theme.meterTrack)
-        if !dimmed {
-          // Loud zone (top 10%): a faint tint behind the level.
-          Rectangle()
-            .fill(theme.meterLoudZone)
-            .frame(width: max(0, width * 0.1))
-            .offset(x: width * 0.9)
-        }
+          .fill(theme.meterTrack)
+        // Loud zone (top 10%): a faint tint behind the level.
+        Rectangle()
+          .fill(theme.meterLoudZone)
+          .frame(width: max(0, width * 0.1))
+          .offset(x: width * 0.9)
         RoundedRectangle(cornerRadius: 3)
-          .fill(meterColor(level))
+          .fill(theme.meterFill)
           .frame(width: max(0, width * level))
-        if !dimmed {
-          Rectangle()
-            .fill(theme.meterPeak)
-            .frame(width: 2)
-            .offset(x: min(max(0, width * held - 1), max(0, width - 2)))
-        }
+        Rectangle()
+          .fill(theme.meterPeak)
+          .frame(width: 2)
+          .offset(x: min(max(0, width * held - 1), max(0, width - 2)))
       }
       .clipShape(RoundedRectangle(cornerRadius: 3))
     }
     .frame(height: 12)
-    .opacity(dimmed ? 0.55 : 1)
     .accessibilityHidden(true)
-  }
-
-  private func meterColor(_ level: Double) -> Color {
-    if dimmed { return theme.meterDimmedFill }
-    return theme.meterFill
   }
 }
 

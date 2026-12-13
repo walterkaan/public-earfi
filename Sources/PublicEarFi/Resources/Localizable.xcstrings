@@ -518,17 +518,6 @@
         }
       }
     },
-    "No signal for about 5 seconds. Check the desk feed and the selected input.": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "No signal for about 5 seconds. Check the desk feed and the selected input."
-          }
-        }
-      }
-    },
     "Not connected": {
       "extractionState": "manual",
       "localizations": {

@@ -17,7 +17,6 @@ final class AppModel: ObservableObject {
   @Published var networks: [NetworkCandidate] = []
   @Published var levelDB = -120.0
   @Published var levelFraction = 0.0
-  @Published var noSignal = false
   @Published var logLines: [String] = []
   @Published var showFirstRun = false
   /// Raw value of the Settings pane to show next ("poster"). Cleared once used.
@@ -74,7 +73,7 @@ final class AppModel: ObservableObject {
   /// Last known LAN reachability while live, for Wi-Fi lost/restored alerts.
   private var hadReachableLAN: Bool?
   private var lastDockVUUpdate = Date.distantPast
-  private var silenceWatch = SilenceWatch()
+  private var meterBallistics = MeterBallistics()
   private var timer: Timer?
   private var meterTimer: Timer?
 #if !APPSTORE
@@ -795,21 +794,14 @@ final class AppModel: ObservableObject {
 
   private func pollMeter() {
     if captureOwnsInput {
-      let decibels = controller.recentCaptureDecibels()
-      levelDB = decibels
-      levelFraction = min(1, max(0, (decibels + 60) / 60))
-      // Drive SilenceWatch off the same reading the meter shows (30 Hz).
-      // The 1 Hz tick used to sample separately and could trip noSignal while
-      // the bar still had real level — then the UI greying zeroed the meter.
-      if case .live = phase {
-        silenceWatch.update(decibels: decibels, now: Date())
-        noSignal = silenceWatch.showing
-      }
+      levelDB = controller.recentCaptureDecibels()
     } else {
-      let reading = meter.latest()
-      levelDB = reading.decibels
-      levelFraction = reading.fraction
+      levelDB = meter.latest().decibels
     }
+    if !levelDB.isFinite { levelDB = -120 }
+    // Fast attack, ~300 ms release, so brief gaps do not blink the meter.
+    levelFraction = meterBallistics.step(
+      target: MeterBallistics.fraction(decibels: levelDB), now: Date())
     notePeak()
     noteLevelAnnouncement()
     if isBroadcasting {
@@ -824,7 +816,7 @@ final class AppModel: ObservableObject {
   }
 
   private func notePeak() {
-    let level = min(1, max(0, levelFraction))
+    let level = levelFraction.isFinite ? min(1, max(0, levelFraction)) : 0
     let moment = Date()
     if level >= peakFraction {
       peakFraction = level
@@ -853,14 +845,6 @@ final class AppModel: ObservableObject {
 
   private func tick() {
     now = Date()
-    // noSignal is updated in pollMeter while live (same cadence as the meter).
-    switch phase {
-    case .live:
-      break
-    default:
-      silenceWatch.reset()
-      noSignal = false
-    }
     if isBroadcasting {
       onBattery = PowerStatus.runningOnBattery()
     }

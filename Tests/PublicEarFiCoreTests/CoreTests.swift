@@ -1274,11 +1274,8 @@ final class APIAndCreditsTests: XCTestCase {
     XCTAssertEqual(CaptureFormatPlan.identityChannelMap(channelCount: 2), [0, 1])
     XCTAssertEqual(CaptureFormatPlan.identityChannelMap(channelCount: 8), Array(0..<8))
     XCTAssertEqual(CaptureFormatPlan.pipeChannels(mono: true), 1)
-    XCTAssertEqual(CaptureFormatPlan.silenceClearDB, -40)
-    XCTAssertEqual(CaptureFormatPlan.silenceClearSeconds, 2)
     XCTAssertEqual(CaptureFormatPlan.interleavedChoices(channelCount: 8), [false])
     XCTAssertEqual(CaptureFormatPlan.interleavedChoices(channelCount: 2), [true, false])
-    XCTAssertEqual(CaptureFormatPlan.silenceWarningSeconds, 5)
     XCTAssertFalse(
       CaptureFormatPlan.shouldRetry(message: "Could not build the 48 kHz capture format."))
     let impossible = CaptureFormatPlan.impossibleMessage(deviceName: "USB Audio", stream: desk)
@@ -1354,29 +1351,6 @@ final class APIAndCreditsTests: XCTestCase {
     XCTAssertTrue(wiredBudget.allow(at: budgetStart))
     XCTAssertTrue(wiredBudget.allow(at: budgetStart))
     XCTAssertFalse(wiredBudget.allow(at: budgetStart))
-  }
-
-  func testSilenceWarningWaitsAndDoesNotFlicker() {
-    var watch = SilenceWatch()
-    let start = Date(timeIntervalSince1970: 1_700_000_000)
-    watch.update(decibels: -80, now: start)
-    XCTAssertFalse(watch.showing)
-    watch.update(decibels: -80, now: start.addingTimeInterval(4.9))
-    XCTAssertFalse(watch.showing)
-    watch.update(decibels: -80, now: start.addingTimeInterval(5))
-    XCTAssertTrue(watch.showing)
-    watch.update(decibels: -45, now: start.addingTimeInterval(6))
-    XCTAssertTrue(watch.showing)
-    watch.update(decibels: -20, now: start.addingTimeInterval(6.2))
-    XCTAssertTrue(watch.showing)
-    watch.update(decibels: -20, now: start.addingTimeInterval(8.2))
-    XCTAssertFalse(watch.showing)
-    watch.update(decibels: -80, now: start.addingTimeInterval(8.3))
-    XCTAssertFalse(watch.showing)
-    watch.update(decibels: -80, now: start.addingTimeInterval(13.3))
-    XCTAssertTrue(watch.showing)
-    watch.reset()
-    XCTAssertFalse(watch.showing)
   }
 
   func testPCMCopyStaysInsideTheBuffersItWasGiven() {
