@@ -66,6 +66,8 @@ struct RoomCastTheme {
   var meterTrackDimmed: Color
   var meterDimmedFill: Color
   var meterPeak: Color
+  /// Faint tint behind the loud zone (top 10%) of the meter.
+  var meterLoudZone: Color
 
   // Structure
   var showsBackdrop: Bool
@@ -102,11 +104,12 @@ struct RoomCastTheme {
     onLive: .white,
     stop: Color(nsColor: .systemRed),
     sliderTint: Color(nsColor: MidnightBrass.accent),
-    meterFill: Color(nsColor: .systemGreen),
+    meterFill: Color(nsColor: MidnightBrass.accent),
     meterTrack: Color.primary.opacity(0.12),
     meterTrackDimmed: Color.primary.opacity(0.06),
     meterDimmedFill: Color.primary.opacity(0.18),
     meterPeak: Color(nsColor: MidnightBrass.brassHighlight),
+    meterLoudZone: Color(nsColor: .systemOrange).opacity(0.18),
     showsBackdrop: false,
     uppercaseHeadings: false,
     headingTracking: 0
@@ -137,6 +140,7 @@ struct RoomCastTheme {
     meterTrackDimmed: Color.white.opacity(0.06),
     meterDimmedFill: Color.white.opacity(0.18),
     meterPeak: .white,
+    meterLoudZone: Color.orange.opacity(0.18),
     showsBackdrop: true,
     uppercaseHeadings: true,
     headingTracking: 0.6
@@ -162,13 +166,21 @@ private struct RoomCastThemed: ViewModifier {
   var forcesColorScheme: Bool
 
   @ViewBuilder
+  private func applyTint(_ content: some View, style: AppStyle) -> some View {
+    content.tint(RoomCastTheme.theme(for: style).accent)
+  }
+
+  @ViewBuilder
   func body(content: Content) -> some View {
     let style = AppStyle(rawValue: styleRaw) ?? .standard
     let themed = content.environment(\.roomCastTheme, RoomCastTheme.theme(for: style))
+    // Accent for menus, checkboxes, switches and focus rings: navy (light)
+    // or brass (dark) in Standard, the violet accent in Disco.
+    let tinted = applyTint(themed, style: style)
     if forcesColorScheme {
-      themed.preferredColorScheme(style == .disco ? .dark : nil)
+      tinted.preferredColorScheme(style == .disco ? .dark : nil)
     } else {
-      themed
+      tinted
     }
   }
 }

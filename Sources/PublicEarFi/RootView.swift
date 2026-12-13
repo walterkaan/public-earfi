@@ -28,6 +28,8 @@ struct RootView: View {
           .padding(.bottom, 12)
           .frame(maxWidth: .infinity, alignment: .top)
           .background(theme.window)
+        HelpFooter()
+          .padding(.top, 8)
       }
       .padding(.horizontal, 20)
       .padding(.bottom, 16)
@@ -56,6 +58,38 @@ struct RootView: View {
         "macOS will ask to allow incoming connections so phones on the Wi-Fi can reach this Mac."
       )
     }
+  }
+}
+
+/// One line at the bottom of the main window: Help · Getting Started · FAQ ·
+/// Troubleshooting, with the three actions as inline links.
+private struct HelpFooter: View {
+  @EnvironmentObject private var model: AppModel
+  @Environment(\.roomCastTheme) private var theme
+
+  var body: some View {
+    HStack(spacing: 6) {
+      Text("Help")
+      Text("·")
+      link("Getting Started") { model.reopenGettingStarted() }
+      Text("·")
+      link("FAQ") { model.openFAQ() }
+      Text("·")
+      link("Troubleshooting") { model.openTroubleshooting() }
+    }
+    .font(.system(size: 12))
+    .foregroundStyle(theme.helper)
+    .frame(maxWidth: .infinity)
+  }
+
+  private func link(_ title: String, action: @escaping () -> Void) -> some View {
+    Button(action: action) {
+      Text(title)
+        .underline()
+        .foregroundStyle(theme.isDisco ? theme.heading : theme.accent)
+    }
+    .buttonStyle(.plain)
+    .modifier(DarkFocusRing())
   }
 }
 
@@ -196,10 +230,7 @@ struct RunningTab: View {
 
   var body: some View {
     VStack(alignment: .leading, spacing: 12) {
-      Card(
-        borderColor: isLive ? statusColor : theme.cardBorder,
-        borderWidth: isLive ? 1.5 : 1
-      ) {
+      Card {
         HStack(spacing: 10) {
           Image(nsImage: NSApp.applicationIconImage)
             .resizable()
@@ -263,9 +294,7 @@ struct RunningTab: View {
         .help(
           "Volume, from -12 dB to +24 dB. Changes apply immediately, including while you are live. Double-click to reset to 0 dB."
         )
-        Text(
-          "0 dB leaves the volume unchanged. Increase or decrease the broadcast's volume."
-        )
+        Text("0 dB = no change.")
         .helperText()
         Toggle("Noise reduction", isOn: noiseBinding)
           .onAppear { model.checkNoiseReduction() }
@@ -275,7 +304,7 @@ struct RunningTab: View {
             .foregroundStyle(.orange)
         }
         Text(
-          "For voice (speech) only, not music. It removes steady background noise such as fans and hiss. Switching it while live restarts the stream for a moment."
+          "For speech only. Removes steady noise like fans. Restarts the stream briefly if changed while live."
         )
         .helperText()
         if model.noSignal {
@@ -307,9 +336,17 @@ struct RunningTab: View {
               .padding(.horizontal, 8)
               .padding(.vertical, 2)
               .background(Capsule().fill(theme.live))
+            Text("·")
+              .helperText()
           }
+          Text(listeningText)
+            .font(.system(size: 13, weight: .semibold))
+            .monospacedDigit()
           Spacer(minLength: 0)
         }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(isLive ? "Live, \(listeningText)" : listeningText)
+        .accessibilityAddTraits(.updatesFrequently)
         ZStack {
           VStack(alignment: .center, spacing: 10) {
             Button {
@@ -323,7 +360,7 @@ struct RunningTab: View {
             .accessibilityLabel(qrAccessibility)
             VStack(alignment: .center, spacing: 6) {
               Text(shownURL)
-                .font(.system(size: 20, weight: .semibold, design: .monospaced))
+                .font(.system(size: 20, weight: .semibold).monospacedDigit())
                 .lineLimit(1)
                 .minimumScaleFactor(0.5)
                 .multilineTextAlignment(.center)
@@ -356,13 +393,13 @@ struct RunningTab: View {
               .allowsHitTesting(false)
           }
         }
-        VStack(spacing: 8) {
-          TintedPushButton(linkCopied ? "Copied" : "Copy link") { copyListenerLink() }
+        HStack(spacing: 10) {
+          TintedPushButton(linkCopied ? "Copied" : "Copy Link") { copyListenerLink() }
             .disabled(model.listenerURL == nil)
             .opacity(isLive ? 1 : 0.3)
-          TintedPushButton("Setup poster", textColor: .white) { model.openPosterSetup() }
+          TintedPushButton("Poster…", textColor: .white) { model.openPosterSetup() }
             .help("Open Settings on the poster details: Wi-Fi name, password and text.")
-          TintedPushButton("Open PDF QR Poster", textColor: .white) {
+          TintedPushButton("Open Poster", textColor: .white) {
             model.openQuickPosterPDF()
           }
           .disabled(model.listenerURL == nil)
@@ -381,16 +418,6 @@ struct RunningTab: View {
             .frame(maxWidth: 280)
           }
         }
-        HStack(alignment: .firstTextBaseline) {
-          SectionLabel(text: LocalizedStringKey(listeningLabel))
-          Spacer(minLength: 0)
-          Text("\(model.listeners)")
-            .font(.system(size: 32, weight: .bold))
-        }
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(listeningLabel)
-        .accessibilityValue("\(model.listeners)")
-        .accessibilityAddTraits(.updatesFrequently)
 #if APPSTORE
         if !model.isPro {
           VStack(alignment: .leading, spacing: 6) {
@@ -407,16 +434,6 @@ struct RunningTab: View {
 #endif
       }
 
-      Card {
-        SectionLabel(text: "Help")
-        HStack(spacing: 10) {
-          Spacer(minLength: 0)
-          TintedPushButton("Getting Started") { model.reopenGettingStarted() }
-          TintedPushButton("FAQ") { model.openFAQ() }
-          TintedPushButton("Troubleshooting") { model.openTroubleshooting() }
-        }
-        .padding(.top, 4)
-      }
       if model.hasPendingChanges {
         WarningBanner(
           text:
@@ -482,13 +499,15 @@ struct RunningTab: View {
   }
 
   /// Free App Store build: names the limit. Pro and direct builds: plain.
-  private var listeningLabel: String {
+  /// "3 listening". The free App Store build adds its limit.
+  private var listeningText: String {
+    let count = "\(model.listeners) listening"
 #if APPSTORE
     if !model.isPro {
-      return "Listening now (max \(ProStore.freeListenerLimit) for free app)"
+      return "\(count) · max \(ProStore.freeListenerLimit) free"
     }
 #endif
-    return "Listening now"
+    return count
   }
 
   private var statusDot: some View {
@@ -759,6 +778,19 @@ struct BroadcastButton: View {
       .buttonStyle(.plain)
       .disabled(isDisabled)
       .modifier(DarkFocusRing())
+    } else if isStop {
+      // Stop is an ordinary bordered button; the Live badge is the only red.
+      Button(action: action) {
+        Text(title)
+          .font(.title3.weight(.semibold))
+          .lineLimit(1)
+          .frame(maxWidth: .infinity)
+          .padding(.vertical, 4)
+          .foregroundStyle(theme.accent)
+      }
+      .buttonStyle(.bordered)
+      .controlSize(.large)
+      .disabled(isDisabled)
     } else {
       Button(action: action) {
         HStack(spacing: 8) {
@@ -773,9 +805,7 @@ struct BroadcastButton: View {
         .padding(.vertical, 4)
       }
       .buttonStyle(
-        StandardProminentButtonStyle(
-          fill: isStop ? theme.stop : theme.accent,
-          label: isStop ? .white : theme.onAccent)
+        StandardProminentButtonStyle(fill: theme.accent, label: theme.onAccent)
       )
       .controlSize(.large)
       .disabled(isDisabled)
@@ -864,14 +894,11 @@ struct LevelBar: View {
         RoundedRectangle(cornerRadius: 3)
           .fill(dimmed ? theme.meterTrackDimmed : theme.meterTrack)
         if !dimmed {
+          // Loud zone (top 10%): a faint tint behind the level.
           Rectangle()
-            .fill(Color.orange.opacity(0.45))
-            .frame(width: max(0, width * 0.05))
+            .fill(theme.meterLoudZone)
+            .frame(width: max(0, width * 0.1))
             .offset(x: width * 0.9)
-          Rectangle()
-            .fill(Color.red.opacity(0.55))
-            .frame(width: max(0, width * 0.05))
-            .offset(x: width * 0.95)
         }
         RoundedRectangle(cornerRadius: 3)
           .fill(meterColor(level))
@@ -892,8 +919,6 @@ struct LevelBar: View {
 
   private func meterColor(_ level: Double) -> Color {
     if dimmed { return theme.meterDimmedFill }
-    if level >= 0.95 { return Color(red: 0.92, green: 0.24, blue: 0.2) }
-    if level >= 0.9 { return .orange }
     return theme.meterFill
   }
 }

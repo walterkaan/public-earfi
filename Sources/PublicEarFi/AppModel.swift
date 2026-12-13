@@ -320,9 +320,7 @@ final class AppModel: ObservableObject {
     case .problem(let reason), .blocked(let reason):
       return "Problem: \(reason)"
     case .live(let since):
-      let feeding = feedingDeviceName.isEmpty ? lastDeviceName : feedingDeviceName
-      let name = feeding.isEmpty ? "audio interface" : feeding
-      return "Casting audio from: \(name) · \(elapsed(since: since))"
+      return "Live · \(elapsed(since: since))"
     }
   }
 
