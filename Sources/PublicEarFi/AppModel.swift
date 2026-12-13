@@ -22,6 +22,9 @@ final class AppModel: ObservableObject {
   @Published var showFirstRun = false
   /// Raw value of the Settings pane to show next ("poster"). Cleared once used.
   @Published var settingsPaneRequest: String?
+  /// True when noise reduction cannot run here (ffmpeg without arnndn, or no
+  /// model). nil until the check has run.
+  @Published var noiseReductionUnavailable: Bool?
   @Published var showFirewall = false
   @Published var showWhy = false
   @Published var showQR = false
@@ -471,6 +474,22 @@ final class AppModel: ObservableObject {
       noteFeedingDevice(device?.name)
       controller.deviceChanged(
         name: device?.name, deviceID: device?.deviceID, present: device != nil)
+    }
+  }
+
+  /// Probes the bundled ffmpeg and the model off the main thread.
+  func checkNoiseReduction() {
+    guard let ffmpeg = HelperLocator.locate()?.ffmpeg else {
+      noiseReductionUnavailable = true
+      return
+    }
+    DispatchQueue.global(qos: .utility).async { [weak self] in
+      let check = NoiseReductionSupport.check(ffmpeg: ffmpeg)
+      DispatchQueue.main.async {
+        guard let self else { return }
+        self.noiseReductionUnavailable = !check.available
+        self.logger.log("audio", check.logLine)
+      }
     }
   }
 

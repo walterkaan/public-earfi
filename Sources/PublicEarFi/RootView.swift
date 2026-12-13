@@ -268,6 +268,12 @@ struct RunningTab: View {
         )
         .helperText()
         Toggle("Noise reduction", isOn: noiseBinding)
+          .onAppear { model.checkNoiseReduction() }
+        if model.settings.noiseReduction, model.noiseReductionUnavailable == true {
+          Text("Noise reduction unavailable in this build. The broadcast runs without it.")
+            .helperText()
+            .foregroundStyle(.orange)
+        }
         Text(
           "For voice (speech) only, not music. It removes steady background noise such as fans and hiss. Switching it while live restarts the stream for a moment."
         )
@@ -328,8 +334,6 @@ struct RunningTab: View {
                   .multilineTextAlignment(.center)
                   .textSelection(.enabled)
               }
-              TintedPushButton(linkCopied ? "Copied" : "Copy link") { copyListenerLink() }
-                .disabled(model.listenerURL == nil)
               if model.settings.urlStyle == .localHostname {
                 Text("Some Android phones can't open .local addresses.")
                   .helperText()
@@ -352,8 +356,10 @@ struct RunningTab: View {
               .allowsHitTesting(false)
           }
         }
-        HStack(spacing: 10) {
-          Spacer(minLength: 0)
+        VStack(spacing: 8) {
+          TintedPushButton(linkCopied ? "Copied" : "Copy link") { copyListenerLink() }
+            .disabled(model.listenerURL == nil)
+            .opacity(isLive ? 1 : 0.3)
           TintedPushButton("Setup poster", textColor: .white) { model.openPosterSetup() }
             .help("Open Settings on the poster details: Wi-Fi name, password and text.")
           TintedPushButton("Open PDF QR Poster", textColor: .white) {
@@ -362,6 +368,7 @@ struct RunningTab: View {
           .disabled(model.listenerURL == nil)
           .help("Save a PDF of the QR poster and open it. Print that PDF yourself.")
         }
+        .frame(maxWidth: .infinity)
         if model.rankedNetworks.count > 1 {
           HStack {
             Spacer(minLength: 0)

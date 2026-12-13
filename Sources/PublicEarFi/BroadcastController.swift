@@ -346,12 +346,15 @@ final class BroadcastController {
     process.executableURL = launch.helpers.ffmpeg
     var noiseModel: String?
     if launch.settings.noiseReduction {
-      noiseModel = Bundle.main.url(forResource: "lq", withExtension: "rnnn")?.path
-      logger.log(
-        "audio",
-        noiseModel == nil
-          ? "noise reduction is on but the RNNoise model is missing; running without it"
-          : "noise reduction on (RNNoise)")
+      // Never let the switch stop the broadcast: without arnndn or the model,
+      // stream without the filter.
+      let check = NoiseReductionSupport.check(ffmpeg: launch.helpers.ffmpeg)
+      if check.available {
+        noiseModel = check.modelPath
+        logger.log("audio", "noise reduction on (RNNoise)")
+      } else {
+        logger.log("audio", check.logLine + "; streaming without noise reduction")
+      }
     }
     process.arguments = FFmpegCommand.arguments(
       settings: launch.settings, noiseModelPath: noiseModel)

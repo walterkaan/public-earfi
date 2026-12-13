@@ -25,9 +25,9 @@ if SDK_PATH="$(xcrun --sdk macosx --show-sdk-path 2>/dev/null)"; then
   SWIFT_SDK=(--sdk "$SDK_PATH")
 fi
 
-if [[ ! -x "$ROOT/build/helpers/ffmpeg" || ! -x "$ROOT/build/helpers/mediamtx" ]]; then
-  "$ROOT/scripts/build-helpers.sh"
-fi
+# Always ask: build-helpers.sh returns at once when its stamp (versions and
+# FFmpeg configure flags) matches, and rebuilds when the flags changed.
+"$ROOT/scripts/build-helpers.sh"
 
 "$ROOT/scripts/compile-strings.sh"
 
