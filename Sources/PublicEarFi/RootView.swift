@@ -1373,7 +1373,6 @@ struct SettingsTab: View {
     )
     .helperText()
     Toggle("Launch at login", isOn: loginBinding)
-    Toggle("Start broadcasting when the app opens", isOn: autoStartBinding)
 #if !APPSTORE
     Toggle("Share usage statistics", isOn: shareUsageBinding)
     Text(
@@ -1453,6 +1452,9 @@ struct SettingsTab: View {
       TextField("0", text: maxText).frame(width: 80)
       Text("0 = unlimited")
         .helperText()
+#if APPSTORE
+      UpgradeToProButton(pro: model.pro)
+#endif
     }
     Toggle("Custom bitrate", isOn: customToggle)
     if model.settings.quality == .custom {
@@ -1522,11 +1524,6 @@ struct SettingsTab: View {
     Binding(
       get: { model.settings.launchAtLogin },
       set: { value in model.mutate { $0.launchAtLogin = value } })
-  }
-  private var autoStartBinding: Binding<Bool> {
-    Binding(
-      get: { model.settings.startWhenAppOpens },
-      set: { value in model.mutate { $0.startWhenAppOpens = value } })
   }
 #if !APPSTORE
   private var shareUsageBinding: Binding<Bool> {

@@ -58,7 +58,6 @@ final class AppModel: ObservableObject {
   private let pathWatcher = PathWatcher()
   private let sleepAssertion = SleepAssertion()
   private var runningSignature: BroadcastSignature?
-  private var didAutoStart = false
   private var lastAnnouncedLevel = Int.min
   private var peakFraction = 0.0
   private var peakHoldUntil = Date.distantPast
@@ -328,10 +327,8 @@ final class AppModel: ObservableObject {
     if !showFirstRun {
       restartMeter()
     }
-    if settings.startWhenAppOpens && !didAutoStart && !showFirstRun {
-      didAutoStart = true
-      beginBroadcast()
-    }
+    // The app always opens idle and waits for Start. The old "start when the
+    // app opens" setting is kept in stored settings but ignored.
   }
 
   func shutdown() {

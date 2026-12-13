@@ -100,6 +100,24 @@
     }
   }
 
+  /// Settings > Playback, beside Max listeners: opens the paywall, or says Pro is active.
+  struct UpgradeToProButton: View {
+    @ObservedObject var pro: ProStore
+    @State private var showPaywall = false
+
+    var body: some View {
+      Group {
+        if pro.isPro {
+          Text("Pro active")
+            .font(.system(size: 12, weight: .semibold))
+        } else {
+          TintedPushButton("Upgrade to Pro…") { showPaywall = true }
+        }
+      }
+      .sheet(isPresented: $showPaywall) { PaywallSheet(pro: pro) }
+    }
+  }
+
   /// Settings > General: the Pro status and a way into the paywall.
   struct ProSettingsRow: View {
     @ObservedObject var pro: ProStore
@@ -109,7 +127,7 @@
       LabeledRow(title: "RoomCast Pro") {
         Text(
           pro.isPro
-            ? "RoomCast Pro — thank you"
+            ? "RoomCast Pro — thank you (\(pro.entitlementSummary))"
             : "Free: up to \(ProStore.freeListenerLimit) listeners at once"
         )
         .helperText()

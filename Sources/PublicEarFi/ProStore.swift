@@ -106,6 +106,12 @@
       await refreshEntitlements()
     }
 
+    /// For testing the free limit on a Mac whose Apple ID already owns Pro:
+    /// defaults write channel.roomcast.mac roomcast.testFreeTier -bool YES
+    private static var testFreeTier: Bool {
+      UserDefaults.standard.bool(forKey: "roomcast.testFreeTier")
+    }
+
     /// Pro when any of the three products is owned and not revoked or expired.
     func refreshEntitlements() async {
       var owned = false
@@ -119,7 +125,11 @@
         owned = true
         found.append("\(transaction.productID) [\(transaction.environment.rawValue)]")
       }
-      let summary = found.isEmpty ? "none" : found.joined(separator: ", ")
+      var summary = found.isEmpty ? "none" : found.joined(separator: ", ")
+      if Self.testFreeTier {
+        if owned { summary += " (ignored: testFreeTier is on)" }
+        owned = false
+      }
       if summary != entitlementSummary { entitlementSummary = summary }
       if owned != isPro { isPro = owned }
     }
