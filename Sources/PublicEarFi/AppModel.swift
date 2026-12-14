@@ -309,8 +309,7 @@ final class AppModel: ObservableObject {
   func statusLine() -> String {
     switch phase {
     case .stopped:
-      let name = selectedDevice?.name ?? String(localized: "No device")
-      return String(format: String(localized: "Stopped · Sound from: %@"), name)
+      return String(localized: "Stopped")
     case .starting:
       return "Starting…"
     case .waitingForDevice(let name):
@@ -1054,7 +1053,13 @@ final class AppModel: ObservableObject {
 
   private func elapsed(since: Date) -> String {
     let interval = max(0, Int(now.timeIntervalSince(since)))
-    return String(format: "%02d:%02d:%02d", interval / 3600, (interval / 60) % 60, interval % 60)
+    let hours = interval / 3600
+    let minutes = (interval / 60) % 60
+    let seconds = interval % 60
+    if hours > 0 {
+      return String(format: "%d:%02d:%02d", hours, minutes, seconds)
+    }
+    return String(format: "%d:%02d", minutes, seconds)
   }
 
   private static let firstRunKey = "roomcast.didFinishFirstRun"

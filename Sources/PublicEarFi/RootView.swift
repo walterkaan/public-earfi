@@ -97,7 +97,6 @@ private struct HelpFooter: View {
   private func link(_ title: String, action: @escaping () -> Void) -> some View {
     Button(action: action) {
       Text(title)
-        .underline()
         .foregroundStyle(theme.isDisco ? theme.heading : theme.accent)
     }
     .buttonStyle(.plain)
@@ -244,11 +243,6 @@ struct RunningTab: View {
     VStack(alignment: .leading, spacing: 12) {
       Card {
         HStack(spacing: 10) {
-          Image(nsImage: NSApp.applicationIconImage)
-            .resizable()
-            .interpolation(.high)
-            .frame(width: 36, height: 36)
-            .accessibilityLabel("RoomCast")
           SectionLabel(text: "Broadcast")
           Spacer(minLength: 0)
         }
@@ -345,6 +339,14 @@ struct RunningTab: View {
           Text(listeningText)
             .font(.system(size: 13, weight: .semibold))
             .monospacedDigit()
+#if APPSTORE
+          if !model.isPro {
+            Text("·")
+              .helperText()
+            Text("Free: up to \(ProStore.freeListenerLimit) listeners")
+              .helperText()
+          }
+#endif
           Spacer(minLength: 0)
         }
         .accessibilityElement(children: .ignore)
@@ -364,6 +366,10 @@ struct RunningTab: View {
                   .lineLimit(1)
                   .truncationMode(.middle)
                   .textSelection(.enabled)
+                if model.settings.posterWiFiSecurity == .none {
+                  Text("Open network")
+                    .helperText()
+                }
                 if !broadcastName.isEmpty {
                   Text(broadcastName)
                     .helperText()
@@ -382,17 +388,28 @@ struct RunningTab: View {
               .modifier(DarkFocusRing())
               .help("Show the QR code full screen")
               .accessibilityLabel(qrAccessibility)
-              Text(shownURL)
-                .font(.system(size: 18, weight: .semibold).monospacedDigit())
-                .lineLimit(1)
-                .minimumScaleFactor(0.5)
-                .multilineTextAlignment(.center)
-                .textSelection(.enabled)
-              if let secondary = model.secondaryURL {
-                Text("Doesn't work? Try: \(shownHost(secondary))")
-                  .helperText()
+              if isLive {
+                Text(shownURL)
+                  .font(.system(size: 18, weight: .semibold).monospacedDigit())
+                  .lineLimit(1)
+                  .minimumScaleFactor(0.5)
                   .multilineTextAlignment(.center)
                   .textSelection(.enabled)
+              } else {
+                Text("Starts when you press Start Broadcasting")
+                  .helperText()
+                  .multilineTextAlignment(.center)
+              }
+              if isLive, let secondary = model.secondaryURL {
+                VStack(spacing: 2) {
+                  Text("Doesn't work? Try:")
+                  Text(shownHost(secondary))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+                    .textSelection(.enabled)
+                }
+                .helperText()
+                .multilineTextAlignment(.center)
               }
               if model.settings.urlStyle == .localHostname {
                 Text("Some Android phones can't open .local addresses.")
@@ -401,21 +418,9 @@ struct RunningTab: View {
               }
             }
             .frame(maxWidth: wifiName.isEmpty ? 300 : .infinity)
+            .opacity(isLive ? 1 : 0.3)
           }
           .frame(maxWidth: .infinity)
-          .opacity(isLive ? 1 : 0.3)
-          if !isLive {
-            Text("Not live yet: press Start Broadcasting")
-              .font(.system(size: 13, weight: .semibold))
-              .multilineTextAlignment(.center)
-              .padding(10)
-              .background(theme.card.opacity(0.94))
-              .clipShape(RoundedRectangle(cornerRadius: 8))
-              .overlay(
-                RoundedRectangle(cornerRadius: 8).stroke(theme.hintBorder)
-              )
-              .allowsHitTesting(false)
-          }
         }
         HStack(spacing: 10) {
           TintedPushButton(linkCopied ? "Copied" : "Copy Link") { copyListenerLink() }
@@ -444,15 +449,21 @@ struct RunningTab: View {
         }
 #if APPSTORE
         if !model.isPro {
-          VStack(alignment: .leading, spacing: 6) {
-            GreenPushButton(LocalizedStringKey(model.pro.freeTrialUpgradeTitle ?? "Upgrade")) {
-              model.showPaywall = true
-            }
-            if model.turnedAway {
+          if model.turnedAway {
+            VStack(alignment: .leading, spacing: 6) {
               Text("Someone couldn't join. Upgrade now to lift all limitations")
                 .font(.system(size: 12, weight: .semibold))
                 .foregroundStyle(Color.red)
                 .fixedSize(horizontal: false, vertical: true)
+              Button {
+                model.showPaywall = true
+              } label: {
+                Text(upgradeLinkTitle)
+                  .font(.system(size: 13, weight: .semibold))
+                  .foregroundStyle(theme.isDisco ? theme.heading : theme.accent)
+              }
+              .buttonStyle(.plain)
+              .modifier(DarkFocusRing())
             }
           }
           .frame(maxWidth: .infinity, alignment: .leading)
@@ -527,27 +538,22 @@ struct RunningTab: View {
   /// Free App Store build: names the limit. Pro and direct builds: plain.
   /// "3 listening". The free App Store build adds its limit.
   private var listeningText: String {
-    let count = "\(model.listeners) listening"
-#if APPSTORE
-    if !model.isPro {
-      return "\(count) · max \(ProStore.freeListenerLimit) free"
-    }
-#endif
-    return count
+    "\(model.listeners) listening"
   }
 
   private var statusDot: some View {
-    Circle()
-      .fill(statusColor)
-      .frame(width: 10, height: 10)
-      .overlay {
-        // Standard: brass ring around the red live dot.
-        if isLive, let ring = theme.liveRing {
-          Circle()
-            .stroke(ring, lineWidth: 1.5)
-            .padding(-2.5)
-        }
+    Group {
+      if isLive {
+        // Flat, small red live dot, no ring.
+        Image(systemName: "circle.fill")
+          .font(.system(size: 9))
+          .foregroundStyle(Color.red)
+      } else {
+        Circle()
+          .fill(statusColor)
+          .frame(width: 10, height: 10)
       }
+    }
       .overlay {
         if shouldPulse && !reduceMotion {
           Circle()
@@ -630,7 +636,19 @@ struct RunningTab: View {
       + Text(
         "(for speech only; removes steady noise like fans; restarts the stream briefly if changed while live)"
       )
-      .foregroundColor(theme.helper)
+      .foregroundColor(.secondary)
+  }
+
+  /// Upgrade link shown after a phone was turned away.
+  private var upgradeLinkTitle: String {
+#if APPSTORE
+    if let trial = model.pro.freeTrialUpgradeTitle {
+      // "Upgrade – 1 month free trial" becomes "Upgrade (1 month free trial)".
+      let period = trial.replacingOccurrences(of: "Upgrade – ", with: "")
+      return "Upgrade (\(period))"
+    }
+#endif
+    return "Upgrade"
   }
 
   private var levelText: String {
