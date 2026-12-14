@@ -99,12 +99,6 @@ public struct CaptureDelivery: Equatable {
 /// code before the rate converter, so the converter never picks channel 0.
 public enum CaptureFormatPlan {
   public static let encodeRate = 48_000.0
-  public static let silenceDB = -50.0
-  /// Once the no-signal line is showing, the level has to rise to here
-  /// before it can clear. A reading that jitters around `silenceDB` stays put.
-  public static let silenceClearDB = -40.0
-  public static let silenceWarningSeconds: TimeInterval = 5
-  public static let silenceClearSeconds: TimeInterval = 2
   /// Wait after a format or alive notification so a Bluetooth headset can
   /// finish switching to the hands-free profile before capture reopens.
   public static let formatSettleSeconds: TimeInterval = 1
@@ -207,50 +201,6 @@ public enum CaptureFormatPlan {
     let name = deviceName.isEmpty ? "this device" : deviceName
     return
       "Audio from \(name) is not reaching the broadcast (\(summary)). Check the selected input. RoomCast does not change the device's sample rate."
-  }
-}
-
-/// Shows the no-signal line only after sustained quiet, and keeps it up
-/// until the signal has been back for a moment. A single loud frame, or a
-/// level that jitters around the threshold, does not flip the line.
-public struct SilenceWatch: Equatable {
-  public var showing = false
-  public var quietSince: Date?
-  public var heardSince: Date?
-
-  public init() {}
-
-  public mutating func reset() {
-    showing = false
-    quietSince = nil
-    heardSince = nil
-  }
-
-  public mutating func update(decibels: Double, now: Date) {
-    let silent =
-      showing
-      ? decibels < CaptureFormatPlan.silenceClearDB
-      : decibels < CaptureFormatPlan.silenceDB
-    if silent {
-      heardSince = nil
-      if quietSince == nil { quietSince = now }
-      if let quietSince,
-        now.timeIntervalSince(quietSince) >= CaptureFormatPlan.silenceWarningSeconds
-      {
-        showing = true
-      }
-      return
-    }
-    quietSince = nil
-    guard showing else {
-      heardSince = nil
-      return
-    }
-    if heardSince == nil { heardSince = now }
-    if let heardSince, now.timeIntervalSince(heardSince) >= CaptureFormatPlan.silenceClearSeconds {
-      showing = false
-      self.heardSince = nil
-    }
   }
 }
 

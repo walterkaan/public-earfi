@@ -60,10 +60,10 @@ struct PublicEarFiApp: App {
     Window("Getting Started", id: "getting-started") {
       FirstRunSheet()
         .environmentObject(model)
-        .frame(width: 560, height: 340)
-        .preferredColorScheme(.dark)
+        .roomCastThemed()
+        .frame(width: 560, height: 390)
     }
-    .defaultSize(width: 560, height: 340)
+    .defaultSize(width: 560, height: 390)
     .windowResizability(.contentSize)
   }
 }
@@ -189,25 +189,143 @@ enum AppIdentity {
   }
 }
 
+/// The part of quitting that stops capture, FFmpeg, MediaMTX and the
+/// listener server. None of these helpers is tied to the main actor, so
+/// `run()` can block a background thread while the helpers exit.
+final class QuitCleanup: @unchecked Sendable {
+  private let controller: BroadcastController
+  private let sleepAssertion: SleepAssertion
+  private let meter: LevelMeter
+  private let hotplug: AudioHotplug
+  private let pathWatcher: PathWatcher
+
+  init(
+    controller: BroadcastController, sleepAssertion: SleepAssertion, meter: LevelMeter,
+    hotplug: AudioHotplug, pathWatcher: PathWatcher
+  ) {
+    self.controller = controller
+    self.sleepAssertion = sleepAssertion
+    self.meter = meter
+    self.hotplug = hotplug
+    self.pathWatcher = pathWatcher
+  }
+
+  nonisolated func run() {
+    controller.stopAndWait()
+    sleepAssertion.release()
+    meter.stop()
+    hotplug.stop()
+    pathWatcher.stop()
+  }
+}
+
+/// Sends the quit reply to AppKit once, always from the main thread.
+private final class QuitReply: @unchecked Sendable {
+  private let sender: NSApplication
+  private let lock = NSLock()
+  private var replied = false
+
+  init(_ sender: NSApplication) {
+    self.sender = sender
+  }
+
+  func reply() {
+    dispatchPrecondition(condition: .onQueue(.main))
+    lock.lock()
+    let first = !replied
+    replied = true
+    lock.unlock()
+    if first {
+      MainActor.assumeIsolated {
+        sender.reply(toApplicationShouldTerminate: true)
+      }
+    }
+  }
+}
+
 final class AppDelegate: NSObject, NSApplicationDelegate {
   static weak var shared: AppDelegate?
   @MainActor private static var reopenInFlight = false
   weak var model: AppModel?
   var openMainWindow: (() -> Void)?
 
+  private var quitCleanupStarted = false
+
   func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-    MainActor.assumeIsolated {
-      AppModel.shared?.shutdown()
+    MainActor.assumeIsolated { shouldTerminate(sender) }
+  }
+
+  @MainActor
+  private func shouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+    // Read the quit reason here, on the main thread, and keep only a Bool.
+    let systemQuit = Self.isSystemQuit()
+    let model = AppModel.shared ?? self.model
+    if let model, model.isBroadcasting, !systemQuit {
+      let alert = NSAlert()
+      alert.messageText = "Stop broadcasting and quit?"
+      let count = model.listeners
+      alert.informativeText =
+        count > 0
+        ? "\(count) listener\(count == 1 ? "" : "s") will be disconnected."
+        : "Listeners will be disconnected."
+      alert.addButton(withTitle: "Quit")
+      alert.addButton(withTitle: "Cancel")
+      NSApp.activate(ignoringOtherApps: true)
+      if alert.runModal() != .alertFirstButtonReturn {
+        return .terminateCancel
+      }
     }
-    return .terminateNow
+    beginQuitCleanup(sender, model: model)
+    return .terminateLater
+  }
+  /// Logout, restart or shutdown: never block macOS with the alert.
+  /// Returns a plain Bool; no event or descriptor leaves this function.
+  @MainActor
+  private static func isSystemQuit() -> Bool {
+    guard
+      let reason = NSAppleEventManager.shared().currentAppleEvent?
+        .attributeDescriptor(forKeyword: AEKeyword(kAEQuitReason))?.enumCodeValue
+    else { return false }
+    let systemReasons: [OSType] = [
+      OSType(kAELogOut), OSType(kAEReallyLogOut), OSType(kAEShowRestartDialog),
+      OSType(kAERestart), OSType(kAEShowShutdownDialog), OSType(kAEShutDown),
+      OSType(kAEQuitAll),
+    ]
+    return systemReasons.contains(reason)
+  }
+
+  /// Stops capture, FFmpeg, MediaMTX and the listener server off the main
+  /// thread, then replies on the main thread. A 3 s limit makes sure the
+  /// app always exits.
+  @MainActor
+  private func beginQuitCleanup(_ sender: NSApplication, model: AppModel?) {
+    guard !quitCleanupStarted else { return }
+    quitCleanupStarted = true
+    // The main-actor model prepares on the main thread and hands back a
+    // QuitCleanup object that only touches the nonisolated helpers.
+    let cleanup = model?.prepareShutdown()
+    // Both replies happen on the main thread; only the first one counts.
+    let replyOnce = QuitReply(sender)
+    DispatchQueue.global(qos: .userInitiated).async {
+      cleanup?.run()
+      DispatchQueue.main.async { replyOnce.reply() }
+    }
+    DispatchQueue.main.asyncAfter(deadline: .now() + 3) { replyOnce.reply() }
   }
 
   func applicationWillTerminate(_ notification: Notification) {
     MainActor.assumeIsolated {
-      AppModel.shared?.shutdown()
+      willTerminate()
     }
   }
 
+  @MainActor
+  private func willTerminate() {
+    // Already cleaned up unless the 3 s limit cut the cleanup short.
+    if !quitCleanupStarted {
+      (AppModel.shared ?? model)?.shutdown()
+    }
+  }
   func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
     false
   }

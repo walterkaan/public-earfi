@@ -11,8 +11,8 @@ public enum FFmpegCommand {
   /// clock in uneven bursts, and WebRTC turns that into a regular click even
   /// when the USB device itself is a steady 48 kHz (the same device is clean
   /// in other apps).
-  public static func arguments(settings: AppSettings) -> [String] {
-    [
+  public static func arguments(settings: AppSettings, noiseModelPath: String? = nil) -> [String] {
+    var arguments: [String] = [
       "-hide_banner",
       "-nostdin",
       "-loglevel",
@@ -45,6 +45,30 @@ public enum FFmpegCommand {
       "tcp",
       "rtsp://127.0.0.1:8554/\(settings.streamName)",
     ]
+    // RNNoise runs on the captured PCM, before the Opus encoder.
+    if settings.noiseReduction, let noiseModelPath,
+      let at = arguments.firstIndex(of: "-c:a")
+    {
+      arguments.insert(contentsOf: ["-af", noiseFilter(modelPath: noiseModelPath)], at: at)
+    }
+    return arguments
+  }
+
+  /// FFmpeg's arnndn filter with an RNNoise model file. FFmpeg reads the
+  /// filter text twice (options, then the filter graph), so special characters
+  /// in the path are escaped at both levels. Spaces, colons, commas and
+  /// quotes in the app's path are then safe.
+  public static func noiseFilter(modelPath: String) -> String {
+    func escape(_ text: String, _ special: Set<Character>) -> String {
+      var out = ""
+      for character in text {
+        if special.contains(character) { out.append("\\") }
+        out.append(character)
+      }
+      return out
+    }
+    let optionLevel = escape(modelPath, ["\\", "'", ":"])
+    return "arnndn=m=" + escape(optionLevel, ["\\", "'", "[", "]", ",", ";", "="])
   }
 }
 

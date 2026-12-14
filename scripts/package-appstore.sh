@@ -10,14 +10,16 @@
 # See docs/APP_STORE.md.
 #
 #   APPSTORE_PROFILE=~/Downloads/RoomCast_Mac_AppStore.provisionprofile \
-#   PUBLIC_EARFI_VERSION=1.0.0 PUBLIC_EARFI_BUILD=1 ./scripts/package-appstore.sh
+#   PUBLIC_EARFI_VERSION=1.0.0 PUBLIC_EARFI_BUILD=4 ./scripts/package-appstore.sh
+# PUBLIC_EARFI_BUILD must be higher than every build already uploaded for this
+# version. The next upload is build 4 (build 3 was the last upload).
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
 VERSION="${PUBLIC_EARFI_VERSION:-1.0.0}"
-BUILD_NUMBER="${PUBLIC_EARFI_BUILD:-1}"
+BUILD_NUMBER="${PUBLIC_EARFI_BUILD:-4}"
 TEAM_ID="${APPSTORE_TEAM_ID:-6G2V545X95}"
 BUNDLE_ID="${APPSTORE_BUNDLE_ID:-channel.roomcast.mac}"
 APP_IDENTITY="${APPSTORE_APP_IDENTITY:-Apple Distribution: Walter Kaan (6G2V545X95)}"

@@ -1,5 +1,8 @@
 import AVFoundation
 import AppKit
+#if APPSTORE
+import Combine
+#endif
 import Foundation
 import PublicEarFiCore
 import SwiftUI
@@ -14,9 +17,13 @@ final class AppModel: ObservableObject {
   @Published var networks: [NetworkCandidate] = []
   @Published var levelDB = -120.0
   @Published var levelFraction = 0.0
-  @Published var noSignal = false
   @Published var logLines: [String] = []
   @Published var showFirstRun = false
+  /// Raw value of the Settings pane to show next ("poster"). Cleared once used.
+  @Published var settingsPaneRequest: String?
+  /// True when noise reduction cannot run here (ffmpeg without arnndn, or no
+  /// model). nil until the check has run.
+  @Published var noiseReductionUnavailable: Bool?
   @Published var showFirewall = false
   @Published var showWhy = false
   @Published var showQR = false
@@ -24,6 +31,15 @@ final class AppModel: ObservableObject {
   @Published var knownSSID: String?
 #if !APPSTORE
   @Published var updateCheck: UpdateCheckPhase = .idle
+#else
+  /// RoomCast Pro: the free app lets 3 phones listen at once.
+  let pro = ProStore()
+  @Published var showPaywall = false
+  /// Mirrors ProStore.isPro so views that watch AppModel update. False until verified.
+  @Published private(set) var isPro = false
+  /// A phone was turned away since the last Start. Shows the upgrade note.
+  @Published var turnedAway = false
+  private var proCancellable: AnyCancellable?
 #endif
   @Published var now = Date()
   @Published var loginItemMessage: String?
@@ -42,7 +58,6 @@ final class AppModel: ObservableObject {
   private let pathWatcher = PathWatcher()
   private let sleepAssertion = SleepAssertion()
   private var runningSignature: BroadcastSignature?
-  private var didAutoStart = false
   private var lastAnnouncedLevel = Int.min
   private var peakFraction = 0.0
   private var peakHoldUntil = Date.distantPast
@@ -57,7 +72,7 @@ final class AppModel: ObservableObject {
   /// Last known LAN reachability while live, for Wi-Fi lost/restored alerts.
   private var hadReachableLAN: Bool?
   private var lastDockVUUpdate = Date.distantPast
-  private var silenceWatch = SilenceWatch()
+  private var meterBallistics = MeterBallistics()
   private var timer: Timer?
   private var meterTimer: Timer?
 #if !APPSTORE
@@ -90,6 +105,22 @@ final class AppModel: ObservableObject {
         self.refreshChrome()
       }
     }
+#if APPSTORE
+    controller.setListenerCap(
+      ProStore.freeListenerLimit, proState: "isPro=false (StoreKit not checked yet)")
+    controller.onListenerRefused = { [weak self] in
+      Task { @MainActor in self?.turnedAway = true }
+    }
+    proCancellable = pro.$isPro.combineLatest(pro.$entitlementSummary).sink {
+      [weak self] state in
+      let (isPro, summary) = state
+      self?.isPro = isPro
+      self?.controller.setListenerCap(
+        isPro ? nil : ProStore.freeListenerLimit,
+        proState: "isPro=\(isPro) entitlements: \(summary)")
+      if isPro { self?.turnedAway = false }
+    }
+#endif
     controller.onLog = { [weak self] line in
       Task { @MainActor in self?.appendLog(line) }
     }
@@ -278,8 +309,7 @@ final class AppModel: ObservableObject {
   func statusLine() -> String {
     switch phase {
     case .stopped:
-      let name = selectedDevice?.name ?? String(localized: "No device")
-      return String(format: String(localized: "Stopped · Sound from: %@"), name)
+      return String(localized: "Stopped")
     case .starting:
       return "Starting…"
     case .waitingForDevice(let name):
@@ -287,9 +317,7 @@ final class AppModel: ObservableObject {
     case .problem(let reason), .blocked(let reason):
       return "Problem: \(reason)"
     case .live(let since):
-      let feeding = feedingDeviceName.isEmpty ? lastDeviceName : feedingDeviceName
-      let name = feeding.isEmpty ? "audio interface" : feeding
-      return "Live · \(elapsed(since: since)) · \(name)"
+      return "Live · \(elapsed(since: since))"
     }
   }
 
@@ -298,22 +326,30 @@ final class AppModel: ObservableObject {
     if !showFirstRun {
       restartMeter()
     }
-    if settings.startWhenAppOpens && !didAutoStart && !showFirstRun {
-      didAutoStart = true
-      beginBroadcast()
-    }
+    // The app always opens idle and waits for Start. The old "start when the
+    // app opens" setting is kept in stored settings but ignored.
   }
 
   func shutdown() {
+    prepareShutdown().run()
+  }
+
+  /// Stops the main-thread timers and returns the rest of the quit cleanup as a
+  /// QuitCleanup object. It only touches the helpers, which are not tied to
+  /// the main actor, so it can run on a background thread while quitting.
+  func prepareShutdown() -> QuitCleanup {
     timer?.invalidate()
     timer = nil
     meterTimer?.invalidate()
     meterTimer = nil
-    controller.stopAndWait()
-    sleepAssertion.release()
-    meter.stop()
-    hotplug.stop()
-    pathWatcher.stop()
+    let controller = self.controller
+    let sleepAssertion = self.sleepAssertion
+    let meter = self.meter
+    let hotplug = self.hotplug
+    let pathWatcher = self.pathWatcher
+    return QuitCleanup(
+      controller: controller, sleepAssertion: sleepAssertion, meter: meter,
+      hotplug: hotplug, pathWatcher: pathWatcher)
   }
 
   /// Shows the welcome sheet again. Does not clear `roomcast.didFinishFirstRun`,
@@ -442,6 +478,41 @@ final class AppModel: ObservableObject {
       controller.deviceChanged(
         name: device?.name, deviceID: device?.deviceID, present: device != nil)
     }
+  }
+
+  /// Probes the bundled ffmpeg and the model off the main thread.
+  func checkNoiseReduction() {
+    guard let ffmpeg = HelperLocator.locate()?.ffmpeg else {
+      noiseReductionUnavailable = true
+      return
+    }
+    DispatchQueue.global(qos: .utility).async { [weak self] in
+      let check = NoiseReductionSupport.check(ffmpeg: ffmpeg)
+      DispatchQueue.main.async {
+        guard let self else { return }
+        self.noiseReductionUnavailable = !check.available
+        self.logger.log("audio", check.logLine)
+      }
+    }
+  }
+
+  /// Switches RNNoise. While live, the stream restarts briefly to apply it.
+  func setNoiseReduction(_ on: Bool) {
+    guard settings.noiseReduction != on else { return }
+    mutate { $0.noiseReduction = on }
+    if isBroadcasting { applyNow() }
+  }
+
+  /// Name of an input device for the "Change audio source" dialog.
+  func deviceName(forUID uid: String?) -> String {
+    guard let uid else { return "Automatic" }
+    return devices.first { $0.id == uid }?.name ?? "Not connected"
+  }
+
+  /// Opens Settings on the Poster pane.
+  func openPosterSetup() {
+    settingsPaneRequest = "poster"
+    openSettings()
   }
 
   func mutate(_ body: (inout AppSettings) -> Void) {
@@ -693,6 +764,9 @@ final class AppModel: ObservableObject {
     switch phase {
     case .stopped, .blocked:
       listeners = 0
+#if APPSTORE
+      turnedAway = false
+#endif
       runningSignature = nil
       captureOwnsInput = false
       hadReachableLAN = nil
@@ -726,21 +800,14 @@ final class AppModel: ObservableObject {
 
   private func pollMeter() {
     if captureOwnsInput {
-      let decibels = controller.recentCaptureDecibels()
-      levelDB = decibels
-      levelFraction = min(1, max(0, (decibels + 60) / 60))
-      // Drive SilenceWatch off the same reading the meter shows (30 Hz).
-      // The 1 Hz tick used to sample separately and could trip noSignal while
-      // the bar still had real level — then the UI greying zeroed the meter.
-      if case .live = phase {
-        silenceWatch.update(decibels: decibels, now: Date())
-        noSignal = silenceWatch.showing
-      }
+      levelDB = controller.recentCaptureDecibels()
     } else {
-      let reading = meter.latest()
-      levelDB = reading.decibels
-      levelFraction = reading.fraction
+      levelDB = meter.latest().decibels
     }
+    if !levelDB.isFinite { levelDB = -120 }
+    // Fast attack, ~300 ms release, so brief gaps do not blink the meter.
+    levelFraction = meterBallistics.step(
+      target: MeterBallistics.fraction(decibels: levelDB), now: Date())
     notePeak()
     noteLevelAnnouncement()
     if isBroadcasting {
@@ -755,7 +822,7 @@ final class AppModel: ObservableObject {
   }
 
   private func notePeak() {
-    let level = min(1, max(0, levelFraction))
+    let level = levelFraction.isFinite ? min(1, max(0, levelFraction)) : 0
     let moment = Date()
     if level >= peakFraction {
       peakFraction = level
@@ -784,14 +851,6 @@ final class AppModel: ObservableObject {
 
   private func tick() {
     now = Date()
-    // noSignal is updated in pollMeter while live (same cadence as the meter).
-    switch phase {
-    case .live:
-      break
-    default:
-      silenceWatch.reset()
-      noSignal = false
-    }
     if isBroadcasting {
       onBattery = PowerStatus.runningOnBattery()
     }
@@ -994,7 +1053,13 @@ final class AppModel: ObservableObject {
 
   private func elapsed(since: Date) -> String {
     let interval = max(0, Int(now.timeIntervalSince(since)))
-    return String(format: "%02d:%02d:%02d", interval / 3600, (interval / 60) % 60, interval % 60)
+    let hours = interval / 3600
+    let minutes = (interval / 60) % 60
+    let seconds = interval % 60
+    if hours > 0 {
+      return String(format: "%d:%02d:%02d", hours, minutes, seconds)
+    }
+    return String(format: "%d:%02d", minutes, seconds)
   }
 
   private static let firstRunKey = "roomcast.didFinishFirstRun"

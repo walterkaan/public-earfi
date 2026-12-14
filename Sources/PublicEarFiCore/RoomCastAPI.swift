@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(FoundationNetworking)
+  import FoundationNetworking
+#endif
 
 /// Host for anonymous install and run reports, and the macOS update check.
 /// Change `base` to point every call at another server. The app does not

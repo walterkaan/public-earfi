@@ -1,0 +1,84 @@
+{
+  "identifier": "6E9C1A52",
+  "nonRenewingSubscriptions": [],
+  "products": [
+    {
+      "displayPrice": "29.99",
+      "familyShareable": false,
+      "internalID": "6E9C1A53",
+      "localizations": [
+        {
+          "description": "Unlimited listeners, one payment, yours to keep.",
+          "displayName": "RoomCast Pro Lifetime",
+          "locale": "en_US"
+        }
+      ],
+      "productID": "RoomCast_Mac_Pro_lifetime",
+      "referenceName": "RoomCast Pro Lifetime",
+      "type": "NonConsumable"
+    }
+  ],
+  "settings": {
+    "_askToBuyEnabled": false,
+    "_failTransactionsEnabled": false,
+    "_locale": "en_US",
+    "_storefront": "USA"
+  },
+  "subscriptionGroups": [
+    {
+      "id": "6E9C1A54",
+      "localizations": [],
+      "name": "RoomCast Pro",
+      "subscriptions": [
+        {
+          "adHocOffers": [],
+          "codeOffers": [],
+          "displayPrice": "2.99",
+          "familyShareable": false,
+          "groupNumber": 2,
+          "internalID": "6E9C1A55",
+          "introductoryOffer": null,
+          "localizations": [
+            {
+              "description": "Unlimited listeners, billed monthly.",
+              "displayName": "RoomCast Pro Monthly",
+              "locale": "en_US"
+            }
+          ],
+          "productID": "RoomCastMac_Monthly",
+          "recurringSubscriptionPeriod": "P1M",
+          "referenceName": "RoomCast Pro Monthly",
+          "subscriptionGroupID": "6E9C1A54",
+          "type": "RecurringSubscription",
+          "winbackOffers": []
+        },
+        {
+          "adHocOffers": [],
+          "codeOffers": [],
+          "displayPrice": "19.99",
+          "familyShareable": false,
+          "groupNumber": 1,
+          "internalID": "6E9C1A56",
+          "introductoryOffer": null,
+          "localizations": [
+            {
+              "description": "Unlimited listeners, billed yearly.",
+              "displayName": "RoomCast Pro Yearly",
+              "locale": "en_US"
+            }
+          ],
+          "productID": "RoomCastMac_Yearly",
+          "recurringSubscriptionPeriod": "P1Y",
+          "referenceName": "RoomCast Pro Yearly",
+          "subscriptionGroupID": "6E9C1A54",
+          "type": "RecurringSubscription",
+          "winbackOffers": []
+        }
+      ]
+    }
+  ],
+  "version": {
+    "major": 3,
+    "minor": 0
+  }
+}

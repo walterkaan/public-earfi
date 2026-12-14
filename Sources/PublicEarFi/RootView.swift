@@ -28,6 +28,8 @@ struct RootView: View {
           .padding(.bottom, 12)
           .frame(maxWidth: .infinity, alignment: .top)
           .background(theme.window)
+        HelpFooter()
+          .padding(.top, 8)
       }
       .padding(.horizontal, 20)
       .padding(.bottom, 16)
@@ -41,11 +43,13 @@ struct RootView: View {
       MainWindowTitle(title: "RoomCast", windowColor: theme.windowNS)
         .frame(width: 0, height: 0)
     }
-    .toolbarBackground(theme.window, for: .windowToolbar)
     .modifier(StandardTextColor(theme: theme))
     .onAppear { model.onAppear() }
     .sheet(isPresented: $model.showWhy) { WhySheet() }
     .sheet(isPresented: $model.showQR) { QRSheet() }
+#if APPSTORE
+    .sheet(isPresented: $model.showPaywall) { PaywallSheet(pro: model.pro) }
+#endif
     .alert("Allow incoming connections?", isPresented: $model.showFirewall) {
       Button("Continue") { model.confirmFirewallAndStart() }
       Button("Cancel", role: .cancel) {}
@@ -54,6 +58,49 @@ struct RootView: View {
         "macOS will ask to allow incoming connections so phones on the Wi-Fi can reach this Mac."
       )
     }
+  }
+}
+
+/// One line at the bottom of the main window: Help · Getting Started · FAQ ·
+/// Troubleshooting, with the three actions as inline links.
+private struct HelpFooter: View {
+  @EnvironmentObject private var model: AppModel
+  @Environment(\.roomCastTheme) private var theme
+  @AppStorage(AppStyle.storageKey) private var appStyleRaw = AppStyle.standard.rawValue
+
+  private var discoBinding: Binding<Bool> {
+    Binding(
+      get: { appStyleRaw == AppStyle.disco.rawValue },
+      set: { appStyleRaw = ($0 ? AppStyle.disco : AppStyle.standard).rawValue }
+    )
+  }
+
+  var body: some View {
+    HStack(spacing: 6) {
+      link("Getting Started") { model.reopenGettingStarted() }
+      Text("·")
+      link("FAQ") { model.openFAQ() }
+      Text("·")
+      link("Troubleshooting") { model.openTroubleshooting() }
+      Text("·")
+      Toggle("Disco Mode", isOn: discoBinding)
+        .fontWeight(.bold)
+        .toggleStyle(.switch)
+        .controlSize(.mini)
+        .help("Switch between the Standard and Disco looks. Also in Settings > General.")
+    }
+    .font(.system(size: 12))
+    .foregroundStyle(theme.helper)
+    .frame(maxWidth: .infinity)
+  }
+
+  private func link(_ title: String, action: @escaping () -> Void) -> some View {
+    Button(action: action) {
+      Text(title)
+        .foregroundStyle(theme.isDisco ? theme.heading : theme.accent)
+    }
+    .buttonStyle(.plain)
+    .modifier(DarkFocusRing())
   }
 }
 
@@ -98,6 +145,7 @@ private struct MainWindowTitle: NSViewRepresentable {
     view.windowColor = windowColor
     view.window?.title = title
     view.window?.backgroundColor = windowColor
+    view.window.map(TitleView.showNormalTitleBar)
   }
 }
 
@@ -111,6 +159,16 @@ private final class TitleView: NSView {
     super.viewDidMoveToWindow()
     window?.title = title
     window?.backgroundColor = windowColor
+    window.map(Self.showNormalTitleBar)
+  }
+
+  /// A normal, opaque title bar with the app name. The content sits below it,
+  /// not underneath it.
+  static func showNormalTitleBar(_ window: NSWindow) {
+    window.styleMask.insert(.titled)
+    window.styleMask.remove(.fullSizeContentView)
+    window.titlebarAppearsTransparent = false
+    window.titleVisibility = .visible
   }
 }
 
@@ -130,7 +188,7 @@ enum AppChrome {
   static let heading = Color(red: 47.0 / 255, green: 208.0 / 255, blue: 189.0 / 255)
   /// Start and Save and Close. #8b5cf6
   static let primary = Color(red: 139.0 / 255, green: 92.0 / 255, blue: 246.0 / 255)
-  /// Support links, lower saturation than the old filled pink. #d489ae
+  /// Support pink, used by the Advanced settings icon. #d489ae
   static let support = Color(red: 212.0 / 255, green: 137.0 / 255, blue: 174.0 / 255)
   /// Helper text on navy. Light enough for 4.5:1 at 13 pt.
   static let helper = Color(red: 0.86, green: 0.88, blue: 0.93)
@@ -177,19 +235,14 @@ struct RunningTab: View {
   @State private var linkCopied = false
   @State private var copyReset: Task<Void, Never>?
   @State private var pulse = false
+  @State private var pendingSource: String?
+  @State private var askChangeSource = false
+  @State private var pickerRefresh = 0
 
   var body: some View {
     VStack(alignment: .leading, spacing: 12) {
-      Card(
-        borderColor: isLive ? statusColor : theme.cardBorder,
-        borderWidth: isLive ? 1.5 : 1
-      ) {
+      Card {
         HStack(spacing: 10) {
-          Image(nsImage: NSApp.applicationIconImage)
-            .resizable()
-            .interpolation(.high)
-            .frame(width: 36, height: 36)
-            .accessibilityLabel("RoomCast")
           SectionLabel(text: "Broadcast")
           Spacer(minLength: 0)
         }
@@ -220,13 +273,11 @@ struct RunningTab: View {
             .helperText()
             .frame(width: 90, alignment: .leading)
           LevelBar(
-            fraction: meterNoSignal ? 0 : model.levelFraction,
-            peak: meterNoSignal ? 0 : model.meterPeakFraction,
-            dimmed: meterNoSignal
+            fraction: model.levelFraction,
+            peak: model.meterPeakFraction
           )
           Text(levelText)
             .helperText()
-            .foregroundStyle(meterNoSignal ? theme.helper.opacity(0.45) : theme.helper)
             .frame(width: 64, alignment: .trailing)
         }
         .accessibilityElement(children: .ignore)
@@ -247,12 +298,14 @@ struct RunningTab: View {
         .help(
           "Volume, from -12 dB to +24 dB. Changes apply immediately, including while you are live. Double-click to reset to 0 dB."
         )
-        Text(
-          "0 dB leaves the volume unchanged. Increase or decrease the broadcast's volume."
-        )
+        Text("0 dB = no change.")
         .helperText()
-        if model.noSignal {
-          Text("No signal for about 5 seconds. Check the desk feed and the selected input.")
+        Toggle(isOn: noiseBinding) {
+          noiseReductionLabel
+        }
+          .onAppear { model.checkNoiseReduction() }
+        if model.settings.noiseReduction, model.noiseReductionUnavailable == true {
+          Text("Noise reduction unavailable in this build. The broadcast runs without it.")
             .helperText()
             .foregroundStyle(.orange)
         }
@@ -272,7 +325,7 @@ struct RunningTab: View {
 
       Card {
         HStack(spacing: 8) {
-          SectionLabel(text: "Listen")
+          SectionLabel(text: "Joining")
           if isLive {
             Text("Live")
               .font(.system(size: 12, weight: .bold))
@@ -280,64 +333,108 @@ struct RunningTab: View {
               .padding(.horizontal, 8)
               .padding(.vertical, 2)
               .background(Capsule().fill(theme.live))
+            Text("·")
+              .helperText()
           }
+          Text(listeningText)
+            .font(.system(size: 13, weight: .semibold))
+            .monospacedDigit()
+#if APPSTORE
+          if !model.isPro {
+            Text("·")
+              .helperText()
+            Text("Free: up to \(ProStore.freeListenerLimit) listeners")
+              .helperText()
+          }
+#endif
           Spacer(minLength: 0)
         }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(isLive ? "Live, \(listeningText)" : listeningText)
+        .accessibilityAddTraits(.updatesFrequently)
         ZStack {
-          HStack(alignment: .top, spacing: 14) {
-            Button {
-              model.showQR = true
-            } label: {
-              qrView(side: 112)
-            }
-            .buttonStyle(.plain)
-            .modifier(DarkFocusRing())
-            .help("Show the QR code full screen")
-            .accessibilityLabel(qrAccessibility)
-            VStack(alignment: .leading, spacing: 6) {
-              Text(shownURL)
-                .font(.system(size: 20, weight: .semibold, design: .monospaced))
-                .lineLimit(1)
-                .minimumScaleFactor(0.5)
-                .textSelection(.enabled)
-              if let secondary = model.secondaryURL {
-                Text("Doesn't work? Try: \(shownHost(secondary))")
-                  .helperText()
+          HStack(alignment: .top, spacing: 12) {
+            if let wifi = wifiQR {
+              joinPanel(title: "Step 1 – Join Wi-Fi") {
+                Image(nsImage: wifi)
+                  .interpolation(.none)
+                  .resizable()
+                  .frame(width: qrSide, height: qrSide)
+                  .accessibilityLabel("Wi-Fi join QR code for \(wifiName)")
+                Text(wifiName)
+                  .font(.system(size: 14, weight: .semibold))
+                  .lineLimit(1)
+                  .truncationMode(.middle)
                   .textSelection(.enabled)
+                if model.settings.posterWiFiSecurity == .none {
+                  Text("Open network")
+                    .helperText()
+                }
+                if !broadcastName.isEmpty {
+                  Text(broadcastName)
+                    .helperText()
+                    .lineLimit(2)
+                    .multilineTextAlignment(.center)
+                }
               }
-              HStack {
-                Spacer(minLength: 0)
-                TintedPushButton(linkCopied ? "Copied" : "Copy link") { copyListenerLink() }
-                  .disabled(model.listenerURL == nil)
+            }
+            joinPanel(title: wifiName.isEmpty ? "Join broadcast" : "Step 2 – Join broadcast") {
+              Button {
+                model.showQR = true
+              } label: {
+                qrView(side: qrSide)
+              }
+              .buttonStyle(.plain)
+              .modifier(DarkFocusRing())
+              .help("Show the QR code full screen")
+              .accessibilityLabel(qrAccessibility)
+              if isLive {
+                Text(shownURL)
+                  .font(.system(size: 18, weight: .semibold).monospacedDigit())
+                  .lineLimit(1)
+                  .minimumScaleFactor(0.5)
+                  .multilineTextAlignment(.center)
+                  .textSelection(.enabled)
+              } else {
+                Text("Starts when you press Start Broadcasting")
+                  .helperText()
+                  .multilineTextAlignment(.center)
+              }
+              if isLive, let secondary = model.secondaryURL {
+                VStack(spacing: 2) {
+                  Text("Doesn't work? Try:")
+                  Text(shownHost(secondary))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+                    .textSelection(.enabled)
+                }
+                .helperText()
+                .multilineTextAlignment(.center)
               }
               if model.settings.urlStyle == .localHostname {
                 Text("Some Android phones can't open .local addresses.")
                   .helperText()
+                  .multilineTextAlignment(.center)
               }
             }
+            .frame(maxWidth: wifiName.isEmpty ? 300 : .infinity)
+            .opacity(isLive ? 1 : 0.3)
           }
-          .opacity(isLive ? 1 : 0.3)
-          if !isLive {
-            Text("Not live yet: press Start Broadcasting")
-              .font(.system(size: 13, weight: .semibold))
-              .multilineTextAlignment(.center)
-              .padding(10)
-              .background(theme.card.opacity(0.94))
-              .clipShape(RoundedRectangle(cornerRadius: 8))
-              .overlay(
-                RoundedRectangle(cornerRadius: 8).stroke(theme.hintBorder)
-              )
-              .allowsHitTesting(false)
-          }
+          .frame(maxWidth: .infinity)
         }
-        HStack {
-          Spacer(minLength: 0)
-          TintedPushButton("Open PDF QR Poster", textColor: .white) {
+        HStack(spacing: 10) {
+          TintedPushButton(linkCopied ? "Copied" : "Copy Link") { copyListenerLink() }
+            .disabled(model.listenerURL == nil)
+            .opacity(isLive ? 1 : 0.3)
+          TintedPushButton("Poster…", textColor: .white) { model.openPosterSetup() }
+            .help("Open Settings on the poster details: Wi-Fi name, password and text.")
+          TintedPushButton("Open Poster", textColor: .white) {
             model.openQuickPosterPDF()
           }
           .disabled(model.listenerURL == nil)
           .help("Save a PDF of the QR poster and open it. Print that PDF yourself.")
         }
+        .frame(maxWidth: .infinity)
         if model.rankedNetworks.count > 1 {
           HStack {
             Spacer(minLength: 0)
@@ -350,34 +447,30 @@ struct RunningTab: View {
             .frame(maxWidth: 280)
           }
         }
-        HStack(alignment: .firstTextBaseline) {
-          SectionLabel(text: "Listening now")
-          Spacer(minLength: 0)
-          Text("\(model.listeners)")
-            .font(.system(size: 32, weight: .bold))
+#if APPSTORE
+        if !model.isPro {
+          if model.turnedAway {
+            VStack(alignment: .leading, spacing: 6) {
+              Text("Someone couldn't join. Upgrade now to lift all limitations")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(Color.red)
+                .fixedSize(horizontal: false, vertical: true)
+              Button {
+                model.showPaywall = true
+              } label: {
+                Text(upgradeLinkTitle)
+                  .font(.system(size: 13, weight: .semibold))
+                  .foregroundStyle(theme.isDisco ? theme.heading : theme.accent)
+              }
+              .buttonStyle(.plain)
+              .modifier(DarkFocusRing())
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+          }
         }
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Listening now")
-        .accessibilityValue("\(model.listeners)")
-        .accessibilityAddTraits(.updatesFrequently)
+#endif
       }
 
-      Card {
-        SectionLabel(text: "Support RoomCast")
-        HStack {
-          Spacer(minLength: 0)
-          SupportLinks()
-        }
-        SectionLabel(text: "Help")
-          .padding(.top, 10)
-        HStack(spacing: 10) {
-          Spacer(minLength: 0)
-          TintedPushButton("Getting Started") { model.reopenGettingStarted() }
-          TintedPushButton("FAQ") { model.openFAQ() }
-          TintedPushButton("Troubleshooting") { model.openTroubleshooting() }
-        }
-        .padding(.top, 4)
-      }
       if model.hasPendingChanges {
         WarningBanner(
           text:
@@ -393,36 +486,74 @@ struct RunningTab: View {
 
   private var sourceButton: some View {
     HStack {
-      Spacer(minLength: 0)
-      TintedPushButton("Change Sound Source") { model.openSettings() }
-      .disabled(sourceLocked)
-      .help(
-        sourceLocked
-          ? "Stop broadcasting to change source"
-          : "Choose a microphone, headset, or mixing desk"
-      )
-      .overlay {
-        if sourceLocked {
-          Rectangle()
-            .fill(Color.white.opacity(0.001))
-            .help("Stop broadcasting to change source")
+      Text("Sound source")
+        .helperText()
+        .frame(width: 90, alignment: .leading)
+      Picker("Sound source", selection: sourceBinding) {
+        Text("Automatic").tag(String?.none)
+        ForEach(model.devices) { device in
+          Text(device.name).tag(Optional(device.id))
+        }
+        if let uid = model.settings.inputDeviceUID,
+          !model.devices.contains(where: { $0.id == uid })
+        {
+          Text("Not connected").tag(Optional(uid))
         }
       }
+      .labelsHidden()
+      .id(pickerRefresh)
+      .disabled(isStarting)
+      .help("Choose a microphone, headset, or mixing desk")
+    }
+    .alert(
+      "Change audio source to \(model.deviceName(forUID: pendingSource))?",
+      isPresented: $askChangeSource
+    ) {
+      Button("Change") { model.chooseDevice(pendingSource) }
+      Button("Cancel", role: .cancel) { pickerRefresh += 1 }
+    } message: {
+      Text(isLive ? "The stream restarts for a moment." : "")
     }
   }
 
-  private var statusDot: some View {
-    Circle()
-      .fill(statusColor)
-      .frame(width: 10, height: 10)
-      .overlay {
-        // Standard: brass ring around the red live dot.
-        if isLive, let ring = theme.liveRing {
-          Circle()
-            .stroke(ring, lineWidth: 1.5)
-            .padding(-2.5)
-        }
+  /// Picking a device asks first. The saved source stays until "Change".
+  private var sourceBinding: Binding<String?> {
+    Binding(
+      get: { model.settings.inputDeviceUID },
+      set: { value in
+        guard value != model.settings.inputDeviceUID else { return }
+        pendingSource = value
+        askChangeSource = true
       }
+    )
+  }
+
+  private var noiseBinding: Binding<Bool> {
+    Binding(
+      get: { model.settings.noiseReduction },
+      set: { model.setNoiseReduction($0) }
+    )
+  }
+
+  /// Free App Store build: names the limit. Pro and direct builds: plain.
+  /// "3 listening". The free App Store build adds its limit.
+  private var listeningText: String {
+    "\(model.listeners) listening"
+  }
+
+  private var statusDot: some View {
+    Group {
+      if isLive {
+        // Flat, small red live dot, no ring.
+        Image(systemName: "circle.fill")
+          .font(.system(size: 9))
+          .foregroundStyle(Color.red)
+      } else {
+        Circle()
+          .fill(statusColor)
+          .frame(width: 10, height: 10)
+      }
+    }
       .overlay {
         if shouldPulse && !reduceMotion {
           Circle()
@@ -442,15 +573,6 @@ struct RunningTab: View {
   private var isLive: Bool {
     if case .live = model.phase { return true }
     return false
-  }
-
-  private var sourceLocked: Bool {
-    switch model.phase {
-    case .stopped, .blocked:
-      return false
-    default:
-      return true
-    }
   }
 
   private var isStarting: Bool {
@@ -490,15 +612,12 @@ struct RunningTab: View {
   }
 
   private var shouldPulse: Bool {
-    isLive && !model.noSignal
+    isLive
   }
 
   private var statusColor: Color {
     // Orange is reserved for the no-signal warning. Live uses teal so the
     // border and dot do not look like a problem state.
-    if model.noSignal, case .live = model.phase {
-      return .orange
-    }
     switch model.phase {
     case .stopped:
       return Color.gray
@@ -511,16 +630,72 @@ struct RunningTab: View {
     }
   }
 
-  /// Grey/empty the meter only when the no-signal warning is up and the live
-  /// reading is still quiet. If capture is clearly audible, keep showing it
-  /// even while SilenceWatch hysteresis has not cleared yet.
-  private var meterNoSignal: Bool {
-    model.noSignal && model.levelDB < CaptureFormatPlan.silenceClearDB
+  /// "Noise reduction" followed by the advice in brackets, in the secondary colour.
+  private var noiseReductionLabel: Text {
+    Text("Noise reduction ")
+      + Text(
+        "(for speech only; removes steady noise like fans; restarts the stream briefly if changed while live)"
+      )
+      .foregroundColor(.secondary)
+  }
+
+  /// Upgrade link shown after a phone was turned away.
+  private var upgradeLinkTitle: String {
+#if APPSTORE
+    if let trial = model.pro.freeTrialUpgradeTitle {
+      // "Upgrade – 1 month free trial" becomes "Upgrade (1 month free trial)".
+      let period = trial.replacingOccurrences(of: "Upgrade – ", with: "")
+      return "Upgrade (\(period))"
+    }
+#endif
+    return "Upgrade"
   }
 
   private var levelText: String {
-    if meterNoSignal || model.levelDB <= -100 { return "— dB" }
+    if !model.levelDB.isFinite || model.levelDB <= -100 { return "— dB" }
     return String(format: "%.0f dB", model.levelDB)
+  }
+
+  /// Poster Wi-Fi network name, trimmed. Empty means no Wi-Fi QR.
+  private var wifiName: String {
+    model.settings.posterNetworkName.trimmingCharacters(in: .whitespacesAndNewlines)
+  }
+
+  /// An inset panel inside the Joining card.
+  private func joinPanel<Content: View>(
+    title: String, @ViewBuilder content: () -> Content
+  ) -> some View {
+    VStack(spacing: 8) {
+      Text(title)
+        .font(.system(size: 13, weight: .semibold))
+        .foregroundStyle(theme.heading)
+        .multilineTextAlignment(.center)
+      content()
+    }
+    .padding(10)
+    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+    .background(theme.isDisco ? Color.white.opacity(0.06) : Color.primary.opacity(0.045))
+    .clipShape(RoundedRectangle(cornerRadius: 8))
+  }
+
+  /// The poster heading, used as the broadcast name under the Wi-Fi name.
+  private var broadcastName: String {
+    model.settings.posterHeader.trimmingCharacters(in: .whitespacesAndNewlines)
+  }
+
+  /// Both QR codes are a little smaller when they sit side by side.
+  private var qrSide: CGFloat { wifiName.isEmpty ? 124 : 116 }
+
+  /// Wi-Fi join code from the poster settings, made with the poster's payload.
+  /// The password goes into the code only, never onto the screen.
+  private var wifiQR: NSImage? {
+    guard !wifiName.isEmpty else { return nil }
+    let payload = WiFiQRCode.payload(
+      ssid: wifiName,
+      password: model.settings.posterWiFiPassword,
+      security: model.settings.posterWiFiSecurity,
+      hidden: model.settings.posterWiFiHidden)
+    return QRCodeMaker.image(text: payload, side: 512)
   }
 
   private var shownURL: String {
@@ -575,24 +750,6 @@ struct RunningTab: View {
       RoundedRectangle(cornerRadius: 4)
         .stroke(Color.gray.opacity(0.4))
         .frame(width: side, height: side)
-    }
-  }
-}
-
-enum AppLinks {
-  static let kofi = URL(string: "https://ko-fi.com/roomcast")!
-  static let patreon = URL(string: "https://www.patreon.com/roomcastapp")!
-  static let buyMeACoffee = URL(string: "https://buymeacoffee.com/roomcast")!
-}
-
-/// Ko-fi, Patreon, and Buy Me a Coffee, in the support card.
-struct SupportLinks: View {
-  var body: some View {
-    HStack(spacing: 10) {
-      TintedLinkButton("Ko-fi", destination: AppLinks.kofi, showsHeart: true)
-      TintedLinkButton("Patreon", destination: AppLinks.patreon, showsHeart: true)
-      TintedLinkButton(
-        "Buy Me a Coffee", destination: AppLinks.buyMeACoffee, showsHeart: true)
     }
   }
 }
@@ -673,44 +830,6 @@ struct TintedPushButton: View {
   }
 }
 
-struct TintedLinkButton: View {
-  var title: LocalizedStringKey
-  var destination: URL
-  var showsHeart: Bool
-  @Environment(\.roomCastTheme) private var theme
-
-  init(_ title: LocalizedStringKey, destination: URL, showsHeart: Bool = false) {
-    self.title = title
-    self.destination = destination
-    self.showsHeart = showsHeart
-  }
-
-  var body: some View {
-    if theme.isDisco {
-      Link(destination: destination) {
-        TintedLabel(
-          title: title,
-          systemImage: showsHeart ? "heart.fill" : nil,
-          tint: AppChrome.support
-        )
-      }
-      .buttonStyle(.plain)
-      .modifier(DarkFocusRing())
-    } else {
-      Button {
-        NSWorkspace.shared.open(destination)
-      } label: {
-        if showsHeart {
-          Label(title, systemImage: "heart.fill")
-        } else {
-          Text(title)
-        }
-      }
-      .buttonStyle(.bordered)
-    }
-  }
-}
-
 /// Start stays large and violet. Stop stays solid red.
 struct BroadcastButton: View {
   var title: String
@@ -744,6 +863,23 @@ struct BroadcastButton: View {
       .buttonStyle(.plain)
       .disabled(isDisabled)
       .modifier(DarkFocusRing())
+    } else if isStop {
+      // Stop is an ordinary bordered button; the Live badge is the only red.
+      // Same style and label as Start, so both buttons are exactly the same size.
+      Button(action: action) {
+        HStack(spacing: 8) {
+          Text(title)
+            .font(.title3.weight(.semibold))
+            .lineLimit(1)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 4)
+      }
+      .buttonStyle(
+        StandardProminentButtonStyle(fill: theme.card, label: theme.accent, outlined: true)
+      )
+      .controlSize(.large)
+      .disabled(isDisabled)
     } else {
       Button(action: action) {
         HStack(spacing: 8) {
@@ -758,9 +894,7 @@ struct BroadcastButton: View {
         .padding(.vertical, 4)
       }
       .buttonStyle(
-        StandardProminentButtonStyle(
-          fill: isStop ? theme.stop : theme.accent,
-          label: isStop ? .white : theme.onAccent)
+        StandardProminentButtonStyle(fill: theme.accent, label: theme.onAccent)
       )
       .controlSize(.large)
       .disabled(isDisabled)
@@ -837,49 +971,39 @@ private struct DarkFocusRing: ViewModifier {
 struct LevelBar: View {
   var fraction: Double
   var peak: Double
-  var dimmed: Bool = false
   @Environment(\.roomCastTheme) private var theme
+
+  /// Always a solid meter: no dimmed or silent state. Values that are not
+  /// finite draw as empty, and the track is always visible.
+  private static func clamp(_ value: Double) -> Double {
+    value.isFinite ? min(1, max(0, value)) : 0
+  }
 
   var body: some View {
     GeometryReader { geometry in
       let width = geometry.size.width
-      let level = dimmed ? 0 : min(1, max(0, fraction))
-      let held = dimmed ? 0 : min(1, max(0, peak))
+      let level = Self.clamp(fraction)
+      let held = Self.clamp(peak)
       ZStack(alignment: .leading) {
         RoundedRectangle(cornerRadius: 3)
-          .fill(dimmed ? theme.meterTrackDimmed : theme.meterTrack)
-        if !dimmed {
-          Rectangle()
-            .fill(Color.orange.opacity(0.45))
-            .frame(width: max(0, width * 0.05))
-            .offset(x: width * 0.9)
-          Rectangle()
-            .fill(Color.red.opacity(0.55))
-            .frame(width: max(0, width * 0.05))
-            .offset(x: width * 0.95)
-        }
+          .fill(theme.meterTrack)
+        // Loud zone (top 10%): a faint tint behind the level.
+        Rectangle()
+          .fill(theme.meterLoudZone)
+          .frame(width: max(0, width * 0.1))
+          .offset(x: width * 0.9)
         RoundedRectangle(cornerRadius: 3)
-          .fill(meterColor(level))
+          .fill(theme.meterFill)
           .frame(width: max(0, width * level))
-        if !dimmed {
-          Rectangle()
-            .fill(theme.meterPeak)
-            .frame(width: 2)
-            .offset(x: min(max(0, width * held - 1), max(0, width - 2)))
-        }
+        Rectangle()
+          .fill(theme.meterPeak)
+          .frame(width: 2)
+          .offset(x: min(max(0, width * held - 1), max(0, width - 2)))
       }
       .clipShape(RoundedRectangle(cornerRadius: 3))
     }
     .frame(height: 12)
-    .opacity(dimmed ? 0.55 : 1)
     .accessibilityHidden(true)
-  }
-
-  private func meterColor(_ level: Double) -> Color {
-    if dimmed { return theme.meterDimmedFill }
-    if level >= 0.95 { return Color(red: 0.92, green: 0.24, blue: 0.2) }
-    if level >= 0.9 { return .orange }
-    return theme.meterFill
   }
 }
 
@@ -940,6 +1064,8 @@ struct SettingsTab: View {
         selected = first
       }
     }
+    .onAppear { showRequestedPane() }
+    .onChange(of: model.settingsPaneRequest) { _ in showRequestedPane() }
     .alert(
       "Reset every setting, including the poster text and the Wi-Fi password?",
       isPresented: $confirmReset
@@ -952,6 +1078,16 @@ struct SettingsTab: View {
         "Logs are kept. The Wi-Fi password is cleared with the other settings. The defaults are saved immediately. If you are live, they apply on the next Start."
       )
     }
+  }
+
+  /// "Setup poster" on the main window asks for the Poster pane.
+  private func showRequestedPane() {
+    guard let raw = model.settingsPaneRequest, let pane = SettingsPane(rawValue: raw) else {
+      return
+    }
+    search = ""
+    selected = pane
+    model.settingsPaneRequest = nil
   }
 
   private var filteredPanes: [SettingsPane] {
@@ -1248,13 +1384,15 @@ struct SettingsTab: View {
     }
     Text("Standard follows the Mac's light or dark appearance. Disco is the colourful dark look.")
       .helperText()
+#if APPSTORE
+    ProSettingsRow(pro: model.pro)
+#endif
     Toggle("Keep Mac awake while broadcasting", isOn: awakeBinding)
     Text(
       "Closing the laptop lid will still sleep the Mac unless it is on power with an external display."
     )
     .helperText()
     Toggle("Launch at login", isOn: loginBinding)
-    Toggle("Start broadcasting when the app opens", isOn: autoStartBinding)
 #if !APPSTORE
     Toggle("Share usage statistics", isOn: shareUsageBinding)
     Text(
@@ -1334,15 +1472,9 @@ struct SettingsTab: View {
       TextField("0", text: maxText).frame(width: 80)
       Text("0 = unlimited")
         .helperText()
-    }
-    LabeledRow(title: "Log level") {
-      Picker("Log", selection: logBinding) {
-        ForEach(LogLevel.allCases, id: \.self) { level in
-          Text(level.rawValue).tag(level)
-        }
-      }
-      .labelsHidden()
-      .frame(width: 120)
+#if APPSTORE
+      UpgradeToProButton(pro: model.pro)
+#endif
     }
     Toggle("Custom bitrate", isOn: customToggle)
     if model.settings.quality == .custom {
@@ -1412,11 +1544,6 @@ struct SettingsTab: View {
     Binding(
       get: { model.settings.launchAtLogin },
       set: { value in model.mutate { $0.launchAtLogin = value } })
-  }
-  private var autoStartBinding: Binding<Bool> {
-    Binding(
-      get: { model.settings.startWhenAppOpens },
-      set: { value in model.mutate { $0.startWhenAppOpens = value } })
   }
 #if !APPSTORE
   private var shareUsageBinding: Binding<Bool> {
