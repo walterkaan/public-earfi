@@ -465,8 +465,8 @@ struct RunningTab: View {
               .buttonStyle(.plain)
               .modifier(DarkFocusRing())
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
           }
-          .frame(maxWidth: .infinity, alignment: .leading)
         }
 #endif
       }
