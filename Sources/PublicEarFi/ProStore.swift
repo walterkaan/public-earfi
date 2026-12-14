@@ -144,14 +144,14 @@
       return count == 1 ? "1 \(unit)" : "\(count) \(unit)s"
     }
 
-    /// Row subtitle when an offer applies, e.g. "1 month free, then $1.99 per month".
+    /// Row subtitle when an offer applies, e.g. "1 month free trial, then $1.99 per month".
     func introOfferText(for product: Product) -> String? {
       guard let offer = introOffer(for: product) else { return nil }
       let length = Self.offerLengthText(offer)
       let then = "then \(product.displayPrice) \(Self.periodText(for: product))"
       // PaymentMode is a struct, so compare rather than switch.
       if offer.paymentMode == .freeTrial {
-        return "\(length) free, \(then)"
+        return "\(length) free trial, \(then)"
       }
       if offer.paymentMode == .payUpFront {
         return "\(offer.displayPrice) for \(length), \(then)"
@@ -172,11 +172,11 @@
       products.contains { introOffer(for: $0)?.paymentMode == .freeTrial }
     }
 
-    /// Upgrade button text when a free trial is available, e.g. "Upgrade – 1 month free".
+    /// Upgrade button text when a free trial is available, e.g. "Upgrade – 1 month free trial".
     var freeTrialUpgradeTitle: String? {
       for product in products {
         if let offer = introOffer(for: product), offer.paymentMode == .freeTrial {
-          return "Upgrade – \(Self.offerLengthText(offer)) free"
+          return "Upgrade – \(Self.offerLengthText(offer)) free trial"
         }
       }
       return nil
