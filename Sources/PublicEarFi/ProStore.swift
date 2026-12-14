@@ -25,6 +25,9 @@
     /// Product id of a purchase in progress.
     @Published private(set) var purchasing: String?
     @Published var message: String?
+    /// Product ids whose introductory offer this Apple ID can still use.
+    /// Checked with StoreKit; the testFreeTier switch does not change it.
+    @Published private(set) var introEligible: Set<String> = []
 
     private var updatesTask: Task<Void, Never>?
     private var recheckTask: Task<Void, Never>?
@@ -56,6 +59,7 @@
           (Self.productIDs.firstIndex(of: $0.id) ?? 99)
             < (Self.productIDs.firstIndex(of: $1.id) ?? 99)
         }
+        await refreshIntroEligibility()
         if products.isEmpty {
           message = "The App Store did not return RoomCast Pro. Try again in a moment."
         }
@@ -106,6 +110,78 @@
       await refreshEntitlements()
     }
 
+    /// Ask StoreKit which subscriptions still have an introductory offer for
+    /// this Apple ID. Eligibility is per subscription group.
+    func refreshIntroEligibility() async {
+      var eligible: Set<String> = []
+      for product in products {
+        guard let subscription = product.subscription,
+          subscription.introductoryOffer != nil
+        else { continue }
+        if await subscription.isEligibleForIntroOffer { eligible.insert(product.id) }
+      }
+      if eligible != introEligible { introEligible = eligible }
+    }
+
+    /// The introductory offer to show for a product, or nil when there is none
+    /// or this Apple ID has already used the group's offer.
+    func introOffer(for product: Product) -> Product.SubscriptionOffer? {
+      guard introEligible.contains(product.id) else { return nil }
+      return product.subscription?.introductoryOffer
+    }
+
+    /// "1 month", "3 months", "7 days": the whole length of an offer.
+    static func offerLengthText(_ offer: Product.SubscriptionOffer) -> String {
+      let count = offer.period.value * max(offer.periodCount, 1)
+      let unit: String
+      switch offer.period.unit {
+      case .day: unit = "day"
+      case .week: unit = "week"
+      case .month: unit = "month"
+      case .year: unit = "year"
+      @unknown default: unit = "period"
+      }
+      return count == 1 ? "1 \(unit)" : "\(count) \(unit)s"
+    }
+
+    /// Row subtitle when an offer applies, e.g. "1 month free, then $1.99 per month".
+    func introOfferText(for product: Product) -> String? {
+      guard let offer = introOffer(for: product) else { return nil }
+      let length = Self.offerLengthText(offer)
+      let then = "then \(product.displayPrice) \(Self.periodText(for: product))"
+      // PaymentMode is a struct, so compare rather than switch.
+      if offer.paymentMode == .freeTrial {
+        return "\(length) free, \(then)"
+      }
+      if offer.paymentMode == .payUpFront {
+        return "\(offer.displayPrice) for \(length), \(then)"
+      }
+      if offer.paymentMode == .payAsYouGo {
+        return "\(offer.displayPrice) \(Self.periodText(for: product)) for \(length), \(then)"
+      }
+      return nil
+    }
+
+    /// Paywall button for a subscription: "Start free trial" when eligible.
+    func subscribeButtonTitle(for product: Product) -> String {
+      introOffer(for: product)?.paymentMode == .freeTrial ? "Start free trial" : "Subscribe"
+    }
+
+    /// True when at least one subscription shows a free trial.
+    var showsFreeTrial: Bool {
+      products.contains { introOffer(for: $0)?.paymentMode == .freeTrial }
+    }
+
+    /// Upgrade button text when a free trial is available, e.g. "Upgrade – 1 month free".
+    var freeTrialUpgradeTitle: String? {
+      for product in products {
+        if let offer = introOffer(for: product), offer.paymentMode == .freeTrial {
+          return "Upgrade – \(Self.offerLengthText(offer)) free"
+        }
+      }
+      return nil
+    }
+
     /// For testing the free limit on a Mac whose Apple ID already owns Pro:
     /// defaults write channel.roomcast.mac roomcast.testFreeTier -bool YES
     private static var testFreeTier: Bool {
@@ -132,6 +208,7 @@
       }
       if summary != entitlementSummary { entitlementSummary = summary }
       if owned != isPro { isPro = owned }
+      await refreshIntroEligibility()
     }
 
     /// "per month", "per year" or a one-time purchase.

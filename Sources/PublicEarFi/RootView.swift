@@ -445,7 +445,9 @@ struct RunningTab: View {
 #if APPSTORE
         if !model.isPro {
           VStack(alignment: .leading, spacing: 6) {
-            GreenPushButton("Upgrade") { model.showPaywall = true }
+            GreenPushButton(LocalizedStringKey(model.pro.freeTrialUpgradeTitle ?? "Upgrade")) {
+              model.showPaywall = true
+            }
             if model.turnedAway {
               Text("Someone couldn't join. Upgrade now to lift all limitations")
                 .font(.system(size: 12, weight: .semibold))

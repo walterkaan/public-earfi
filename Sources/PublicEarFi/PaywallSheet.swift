@@ -57,6 +57,9 @@
         Divider()
         Text(
           "Payment is charged to your Apple ID account at confirmation of purchase. Subscriptions renew automatically unless cancelled at least 24 hours before the end of the current period. Your account is charged for renewal within 24 hours before the end of the current period, at the price of the plan you chose. You can manage or cancel subscriptions in your App Store account settings after purchase. The lifetime option is a one-time purchase and does not renew."
+          + (pro.showsFreeTrial && !pro.isPro
+            ? " If you start a free trial, you'll be charged automatically when it ends unless you cancel at least 24 hours before."
+            : "")
         )
         .font(.system(size: 11))
         .foregroundStyle(theme.helper)
@@ -67,6 +70,7 @@
         }
         .font(.system(size: 12))
       }
+      .task { await pro.refreshIntroEligibility() }
       .padding(20)
       .frame(width: 500)
       .background(theme.window)
@@ -77,7 +81,11 @@
         VStack(alignment: .leading, spacing: 2) {
           Text(product.displayName)
             .font(.system(size: 14, weight: .semibold))
-          Text("\(product.displayPrice) · \(ProStore.periodText(for: product))")
+          Text(
+            pro.introOfferText(for: product)
+              ?? "\(product.displayPrice) · \(ProStore.periodText(for: product))"
+          )
+          .fixedSize(horizontal: false, vertical: true)
             .font(.system(size: 12))
             .foregroundStyle(theme.helper)
         }
@@ -85,7 +93,10 @@
         if pro.purchasing == product.id {
           ProgressView().controlSize(.small)
         }
-        GreenPushButton(LocalizedStringKey(product.subscription == nil ? "Buy" : "Subscribe")) {
+        GreenPushButton(
+          LocalizedStringKey(
+            product.subscription == nil ? "Buy" : pro.subscribeButtonTitle(for: product))
+        ) {
           Task { await pro.purchase(product) }
         }
         .disabled(pro.purchasing != nil)
@@ -111,7 +122,9 @@
           Text("Pro active")
             .font(.system(size: 12, weight: .semibold))
         } else {
-          TintedPushButton("Upgrade to Pro…") { showPaywall = true }
+          TintedPushButton(LocalizedStringKey(pro.freeTrialUpgradeTitle ?? "Upgrade to Pro…")) {
+            showPaywall = true
+          }
         }
       }
       .sheet(isPresented: $showPaywall) { PaywallSheet(pro: pro) }
